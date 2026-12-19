@@ -16,6 +16,17 @@
 
 复制 `.env.example` 为 `.env`，然后设置地图密钥、PostgreSQL 用户与密码。真实 `.env`、API Key 和数据库密码不要提交到 Git。
 
+账号密码登录（A5）还需要：
+
+```dotenv
+SECRET_KEY=<随机长字符串>
+SESSION_COOKIE_SECURE=1
+BOOTSTRAP_USERNAME=liyunkai
+BOOTSTRAP_PASSWORD=<至少 8 位>
+```
+
+`BOOTSTRAP_*` 仅在首次启动、默认 owner 还没有用户名时用来初始化管理员；初始化完成后可以从 `.env` 删除。`SESSION_COOKIE_SECURE=1` 要求站点走 HTTPS；本地纯 HTTP 调试时设为 `0`。
+
 ```bash
 cp .env.example .env
 ```

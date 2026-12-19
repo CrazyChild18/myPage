@@ -10,6 +10,11 @@ from psycopg.rows import dict_row
 BASE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = BASE_DIR.parent
 SCHEMA_PATH = PROJECT_DIR / "schema-v3.sql"
+SCHEMA_MIGRATIONS = (
+    (3, PROJECT_DIR / "schema-v3.sql"),
+    (4, PROJECT_DIR / "schema-v4.sql"),
+    (5, PROJECT_DIR / "schema-v5.sql"),
+)
 
 
 def database_url():
@@ -67,7 +72,7 @@ def connection():
 
 
 def migrate_database(retries=1, retry_delay=2):
-    """Apply schema-v3.sql once, guarded by schema_migrations.version = 3."""
+    """Apply each schema migration once, guarded by schema_migrations.version."""
     last_error = None
     for attempt in range(retries):
         try:
@@ -81,16 +86,19 @@ def migrate_database(retries=1, retry_delay=2):
                     )
                     """
                 )
-                applied = db.execute(
-                    "SELECT 1 FROM schema_migrations WHERE version = %s", (3,)
-                ).fetchone()
-                if not applied:
-                    if not SCHEMA_PATH.is_file():
-                        raise RuntimeError(f"Schema file not found: {SCHEMA_PATH}")
-                    db.execute_sql_file(SCHEMA_PATH)
+                for version, schema_path in SCHEMA_MIGRATIONS:
+                    applied = db.execute(
+                        "SELECT 1 FROM schema_migrations WHERE version = %s",
+                        (version,),
+                    ).fetchone()
+                    if applied:
+                        continue
+                    if not schema_path.is_file():
+                        raise RuntimeError(f"Schema file not found: {schema_path}")
+                    db.execute_sql_file(schema_path)
                     db.execute(
                         "INSERT INTO schema_migrations (version) VALUES (%s)",
-                        (3,),
+                        (version,),
                     )
             return
         except psycopg.OperationalError as error:
