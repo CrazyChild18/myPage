@@ -897,20 +897,43 @@ type ProviderMapCanvasProps = {
   onRouteClick: (id: string, point?: [number, number]) => void;
   onSelectHomeTrip?: (slug: string) => void;
   onOpenHomeTrip?: (slug: string) => void;
+  onFatalError?: (reason: string) => void;
 };
 
 const ProviderMissingFallback = ({
   provider,
+  failure,
+  onRetry,
   children,
 }: {
   provider: 'google' | 'amap';
+  failure?: string;
+  onRetry?: () => void;
   children: React.ReactNode;
 }) => (
   <div className="relative h-full w-full">
     {children}
     <div className="absolute left-1/2 top-5 z-[10000] -translate-x-1/2 rounded-2xl border border-white/70 bg-white/90 px-4 py-3 text-center text-[11px] font-bold text-slate-700 shadow-xl backdrop-blur-xl">
-      <div className="text-slate-950">{mapProviderLabel[provider]} 浏览器 Key 未配置</div>
-      <div className="mt-1 text-[10px] font-semibold text-slate-500">当前仅使用开发预览底图；配置 Key 后自动切换正式地图。</div>
+      {failure ? (
+        <>
+          <div className="text-slate-950">{mapProviderLabel[provider]} 加载失败，已切换备用底图</div>
+          <div className="mt-1 max-w-[240px] text-[10px] font-semibold text-slate-500">{failure}</div>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="mt-2 min-h-8 rounded-lg border border-slate-300 bg-white px-3 text-[10px] font-black text-slate-800 transition hover:bg-slate-50"
+            >
+              重试加载正式地图
+            </button>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="text-slate-950">{mapProviderLabel[provider]} 浏览器 Key 未配置</div>
+          <div className="mt-1 text-[10px] font-semibold text-slate-500">当前仅使用开发预览底图；配置 Key 后自动切换正式地图。</div>
+        </>
+      )}
     </div>
   </div>
 );
@@ -1099,6 +1122,7 @@ const GoogleMapCanvas: React.FC<ProviderMapCanvasProps> = ({
   onRouteClick,
   onSelectHomeTrip,
   onOpenHomeTrip,
+  onFatalError,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<any>(null);
@@ -1121,10 +1145,14 @@ const GoogleMapCanvas: React.FC<ProviderMapCanvasProps> = ({
     haloZIndex: number;
   }>>([]);
   const [error, setError] = useState<string | null>(null);
+  const failMap = (message: string) => {
+    setError(message);
+    onFatalError?.(message);
+  };
   const [retryToken, setRetryToken] = useState(0);
 
   useEffect(() => {
-    const onAuthError = () => setError('当前域名未获得 Google Maps Key 授权，请检查 HTTP referrer 限制');
+    const onAuthError = () => failMap('当前域名未获得 Google Maps Key 授权，请检查 HTTP referrer 限制');
     window.addEventListener('voyage:google-map-auth-error', onAuthError);
     return () => window.removeEventListener('voyage:google-map-auth-error', onAuthError);
   }, []);
@@ -1552,7 +1580,7 @@ const GoogleMapCanvas: React.FC<ProviderMapCanvasProps> = ({
           mapRef.current.fitBounds(bounds, 80);
         }
       })
-      .catch((reason) => setError(reason instanceof Error ? reason.message : 'Google Maps 加载失败'));
+      .catch((reason) => failMap(reason instanceof Error ? reason.message : 'Google Maps 加载失败'));
 
     return () => {
       cancelled = true;
@@ -1613,6 +1641,7 @@ const AmapCanvas: React.FC<ProviderMapCanvasProps> = ({
   onRouteClick,
   onSelectHomeTrip,
   onOpenHomeTrip,
+  onFatalError,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<any>(null);
@@ -1633,6 +1662,10 @@ const AmapCanvas: React.FC<ProviderMapCanvasProps> = ({
     haloZIndex: number;
   }>>([]);
   const [error, setError] = useState<string | null>(null);
+  const failMap = (message: string) => {
+    setError(message);
+    onFatalError?.(message);
+  };
 
   useEffect(() => {
     const focusedId = hoveredEdgeId || activeEdgeId;
@@ -2045,7 +2078,7 @@ const AmapCanvas: React.FC<ProviderMapCanvasProps> = ({
           mapRef.current.setFitView(overlaysRef.current, false, [70, 70, 70, 70]);
         }
       })
-      .catch((reason) => setError(reason instanceof Error ? reason.message : '高德地图加载失败'));
+      .catch((reason) => failMap(reason instanceof Error ? reason.message : '高德地图加载失败'));
 
     return () => {
       cancelled = true;
@@ -2086,6 +2119,7 @@ export default function MapView({ mode = 'trip', trips = [], selectedHomeSlug = 
 
   const [preview, setPreview] = useState<PreviewState>(null);
   const [routePanelMembers, setRoutePanelMembers] = useState<RouteStackCandidate[] | null>(null);
+  const [providerFailure, setProviderFailure] = useState<{ provider: 'google' | 'amap'; message: string } | null>(null);
   const routeSegmentLookup = new Map(routeSegments.map((segment) => [routeSegmentKey(segment.linkType, segment.linkId), segment]));
   const lodgingById = new Map(lodgings.map((lodging) => [lodging.id, lodging]));
 
@@ -2226,10 +2260,13 @@ export default function MapView({ mode = 'trip', trips = [], selectedHomeSlug = 
     onRouteClick,
     onSelectHomeTrip,
     onOpenHomeTrip,
+    onFatalError: (message) => setProviderFailure({ provider: activeProvider, message }),
   };
   const providerHasBrowserKey = activeProvider === 'google' ? Boolean(googleMapsBrowserKey()) : Boolean(amapBrowserKey());
 
-  if (providerHasBrowserKey) {
+  const sdkBlocked = Boolean(providerFailure && providerFailure.provider === activeProvider);
+
+  if (providerHasBrowserKey && !sdkBlocked) {
     return (
       <div className="relative isolate z-0 h-full w-full overflow-hidden bg-slate-100">
         {preview && (
@@ -2275,7 +2312,7 @@ export default function MapView({ mode = 'trip', trips = [], selectedHomeSlug = 
           onClose={() => { setRoutePanelMembers(null); setHoveredEdgeId(null); }}
         />
       )}
-      <ProviderMissingFallback provider={activeProvider}>
+      <ProviderMissingFallback provider={activeProvider} failure={sdkBlocked ? providerFailure?.message : undefined} onRetry={sdkBlocked ? () => setProviderFailure(null) : undefined}>
       
       {mode === 'trip' && <div className="absolute bottom-7 left-[calc(33.333%+2rem)] z-[9999] hidden items-center gap-3 rounded-full border border-white/70 bg-white/80 px-3 py-2 text-[9px] font-bold text-slate-600 shadow-lg backdrop-blur-md md:flex">
         <span className="flex items-center gap-1.5"><span className="h-0.5 w-6 border-t-2 border-dashed border-blue-700" /><Plane className="h-3 w-3 text-blue-700" />航班/跨城</span>
@@ -2295,8 +2332,8 @@ export default function MapView({ mode = 'trip', trips = [], selectedHomeSlug = 
         zoomControl={false}
       >
         <TileLayer
-          attribution='&copy; <a href="https://carto.com/">CartoDB</a> voyager'
-          url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
+          attribution='Tiles &copy; <a href="https://www.esri.com/">Esri</a>'
+          url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}"
         />
         <ZoomControl position="bottomright" />
         {/* Sync controllers */}

@@ -62,7 +62,7 @@ export const loadGoogleMaps = (key: string) => {
       libraries: 'marker',
     });
     googleMapsPromise = new Promise((resolve, reject) => {
-      const timeout = window.setTimeout(() => reject(new Error('Google Maps SDK 初始化超时')), 15000);
+      const timeout = window.setTimeout(() => reject(new Error('Google Maps SDK 初始化超时')), 10000);
       window.__voyageGoogleMapsReady = () => {
         window.clearTimeout(timeout);
         if (!window.google?.maps?.Map) {
