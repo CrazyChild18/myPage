@@ -40,8 +40,19 @@ def project_path(value, default):
 DIST_DIR = PROJECT_DIR / "dist"
 UPLOAD_DIR = project_path(os.environ.get("UPLOAD_DIR"), BASE_DIR / "uploads")
 AMAP_WEB_SERVICE_KEY = os.environ.get("AMAP_WEB_SERVICE_KEY", "")
+TENCENT_MAP_SERVICE_KEY = (
+    os.environ.get("TENCENT_MAP_SERVICE_KEY")
+    or os.environ.get("TENCENT_MAP_KEY", "")
+)
+TENCENT_MAP_JS_KEY = os.environ.get("TENCENT_MAP_JS_KEY", "")
+GOOGLE_MAPS_BROWSER_KEY = os.environ.get("GOOGLE_MAPS_BROWSER_KEY", "")
 GOOGLE_MAPS_API_KEY = os.environ.get("GOOGLE_MAPS_API_KEY") or os.environ.get("GOOGLE_PLACES_API_KEY", "")
 OVERSEAS_GEOCODE_PROVIDER = os.environ.get("OVERSEAS_GEOCODE_PROVIDER", "nominatim").lower()
+DEFAULT_DOMESTIC_MAP_PROVIDER = (
+    os.environ.get("DEFAULT_DOMESTIC_MAP_PROVIDER", "tencent").strip().lower()
+)
+if DEFAULT_DOMESTIC_MAP_PROVIDER not in {"amap", "tencent"}:
+    DEFAULT_DOMESTIC_MAP_PROVIDER = "tencent"
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 ALLOWED_ATTACHMENT_EXTENSIONS = ALLOWED_IMAGE_EXTENSIONS | {
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
@@ -1172,6 +1183,35 @@ def health():
     return jsonify({"status": "ok", "database": "postgresql"})
 
 
+@app.get("/api/map-providers")
+def map_providers():
+    with connection() as db:
+        rows = db.execute(
+            """SELECT id, label, coord_system, region, sort_order
+            FROM map_providers
+            WHERE is_enabled = true
+            ORDER BY sort_order, id"""
+        ).fetchall()
+    providers = []
+    for row in rows:
+        item = dict(row)
+        item["sort_order"] = item.pop("sort_order")
+        providers.append(item)
+    return jsonify(
+        {
+            "defaults": {
+                "domestic": DEFAULT_DOMESTIC_MAP_PROVIDER,
+                "overseas": "google",
+            },
+            "providers": providers,
+            "public_keys": {
+                "tencent": TENCENT_MAP_JS_KEY,
+                "google": GOOGLE_MAPS_BROWSER_KEY,
+            },
+        }
+    )
+
+
 @app.get("/api/trips")
 def list_trips():
     with connection() as db:
@@ -1256,8 +1296,10 @@ def create_trip():
     trip_region = str(payload.get("trip_region", "overseas")).strip()
     if trip_region not in ("domestic", "overseas"):
         trip_region = "overseas"
-    map_provider = "amap" if trip_region == "domestic" else "google"
-    coord_system = "gcj02" if map_provider == "amap" else "wgs84"
+    map_provider = (
+        DEFAULT_DOMESTIC_MAP_PROVIDER if trip_region == "domestic" else "google"
+    )
+    coord_system = "gcj02" if map_provider in {"amap", "tencent"} else "wgs84"
     timezone_name = "Asia/Shanghai" if trip_region == "domestic" else "Atlantic/Reykjavik"
     travelers = max(1, int(payload.get("travelers", 1) or 1))
     trip_id = slug
@@ -1734,6 +1776,95 @@ def amap_request(path, params):
     return result
 
 
+def tencent_request(path, params):
+    if not TENCENT_MAP_SERVICE_KEY:
+        raise RuntimeError("TENCENT_MAP_SERVICE_KEY is not configured")
+    result = json_request(
+        f"https://apis.map.qq.com/ws/{path}",
+        {**params, "key": TENCENT_MAP_SERVICE_KEY, "output": "json"},
+    )
+    if result.get("status") != 0:
+        raise RuntimeError(result.get("message") or "Tencent Map request failed")
+    return result
+
+
+def decode_tencent_polyline(values):
+    """Decode Tencent direction polyline: lat,lng pairs followed by deltas / 1e6."""
+    numbers = [float(value) for value in (values or [])]
+    if len(numbers) < 2:
+        return []
+    points = [[numbers[0], numbers[1]]]
+    lat = numbers[0]
+    lng = numbers[1]
+    for index in range(2, len(numbers) - 1, 2):
+        lat += numbers[index] / 1_000_000
+        lng += numbers[index + 1] / 1_000_000
+        points.append([lat, lng])
+    return dedupe_geometry(points)
+
+
+def tencent_text_search(query, lat=None, lng=None, region_code=""):
+    boundary = "region(全国,0)"
+    if lat is not None and lng is not None:
+        boundary = f"nearby({lat},{lng},50000)"
+    result = tencent_request(
+        "place/v1/search",
+        {
+            "keyword": query,
+            "boundary": boundary,
+            "page_size": 8,
+            "page_index": 1,
+        },
+    )
+    payload = []
+    for item in result.get("data", []):
+        location = item.get("location") or {}
+        try:
+            gcj_lat = float(location.get("lat"))
+            gcj_lng = float(location.get("lng"))
+        except (TypeError, ValueError):
+            continue
+        item_lat, item_lng = gcj02_to_wgs84(gcj_lat, gcj_lng)
+        city = ""
+        ad_info = item.get("ad_info") or {}
+        if isinstance(ad_info, dict):
+            city = str(ad_info.get("city") or ad_info.get("province") or "")
+        payload.append(
+            {
+                "name": str(item.get("title") or ""),
+                "display_name": " · ".join(
+                    part for part in (city, str(item.get("address") or "")) if part
+                ),
+                "lat": item_lat,
+                "lng": item_lng,
+                "city": city,
+                "provider": "tencent",
+                "provider_place_id": str(item.get("id") or ""),
+                "coord_system": "wgs84",
+            }
+        )
+    return payload
+
+
+def tencent_reverse(lat, lng):
+    gcj_lat, gcj_lng = wgs84_to_gcj02(lat, lng)
+    result = tencent_request(
+        "geocoder/v1/",
+        {
+            "location": f"{gcj_lat},{gcj_lng}",
+            "get_poi": 0,
+        },
+    )
+    item = result.get("result") or {}
+    component = item.get("address_component") or {}
+    return {
+        "display_name": str(item.get("address") or ""),
+        "city": str(component.get("city") or component.get("province") or ""),
+        "provider": "tencent",
+        "coord_system": "wgs84",
+    }
+
+
 def google_text_search(query, lat=None, lng=None, region_code=""):
     if not GOOGLE_MAPS_API_KEY:
         raise RuntimeError("GOOGLE_MAPS_API_KEY is not configured")
@@ -2207,6 +2338,46 @@ def amap_route(origin_lat, origin_lng, destination_lat, destination_lng, travel_
     }
 
 
+def tencent_route(origin_lat, origin_lng, destination_lat, destination_lng, travel_mode):
+    if travel_mode not in ("walk", "drive"):
+        raise RuntimeError(f"Tencent route mode not supported: {travel_mode}")
+    origin_gcj_lat, origin_gcj_lng = wgs84_to_gcj02(origin_lat, origin_lng)
+    destination_gcj_lat, destination_gcj_lng = wgs84_to_gcj02(
+        destination_lat, destination_lng
+    )
+    result = tencent_request(
+        f"direction/v1/{'walking' if travel_mode == 'walk' else 'driving'}/",
+        {
+            "from": f"{origin_gcj_lat},{origin_gcj_lng}",
+            "to": f"{destination_gcj_lat},{destination_gcj_lng}",
+        },
+    )
+    routes = (result.get("result") or {}).get("routes") or []
+    route = routes[0] if routes else None
+    if not route:
+        raise RuntimeError("Tencent route returned no route")
+    geometry = decode_tencent_polyline(route.get("polyline") or [])
+    if len(geometry) < 2:
+        raise RuntimeError("Tencent route returned no geometry")
+    distance_meters = int(route.get("distance") or 0) or None
+    duration_minutes = route.get("duration")
+    duration_seconds = (
+        int(float(duration_minutes) * 60) if duration_minutes is not None else None
+    )
+    return {
+        "provider": "tencent",
+        "geometry": geometry,
+        "coord_system": "gcj02",
+        "geometry_format": "latlng_json",
+        "distance_meters": distance_meters,
+        "duration_seconds": duration_seconds,
+        "distance_text": format_distance(distance_meters),
+        "duration_text": format_duration(duration_seconds),
+        "status": "fresh",
+        "error_message": "",
+    }
+
+
 def fallback_route(origin_lat, origin_lng, destination_lat, destination_lng, travel_mode, error_message="", duration_text=""):
     distance_meters = haversine_meters(origin_lat, origin_lng, destination_lat, destination_lng)
     if travel_mode == "flight":
@@ -2238,6 +2409,8 @@ def route_payload(provider, origin_lat, origin_lng, destination_lat, destination
         return google_route(origin_lat, origin_lng, destination_lat, destination_lng, travel_mode)
     if provider == "amap":
         return amap_route(origin_lat, origin_lng, destination_lat, destination_lng, travel_mode)
+    if provider == "tencent":
+        return tencent_route(origin_lat, origin_lng, destination_lat, destination_lng, travel_mode)
     raise RuntimeError(f"Route provider not supported: {provider}")
 
 
@@ -2724,6 +2897,21 @@ def hybrid_geocode_search():
                 )
             return jsonify(payload)
 
+        if provider == "tencent":
+            cache_key = (
+                "search",
+                "tencent",
+                query.casefold(),
+                round(bias_lat_value, 1) if bias_lat_value is not None else None,
+                round(bias_lng_value, 1) if bias_lng_value is not None else None,
+            )
+            loader = lambda: tencent_text_search(query, bias_lat_value, bias_lng_value, region_code)
+            return jsonify(loader() if bypass_cache else cached_geocode(
+                cache_key,
+                GEOCODE_CACHE_TTL,
+                loader,
+            ))
+
         if provider == "google":
             cache_key = (
                 "search",
@@ -2780,6 +2968,13 @@ def hybrid_geocode_reverse():
                     "coord_system": "wgs84",
                 }
             )
+
+        if provider == "tencent":
+            return jsonify(cached_geocode(
+                cache_key,
+                REVERSE_CACHE_TTL,
+                lambda: tencent_reverse(lat, lng),
+            ))
 
         if provider == "google":
             return jsonify(cached_geocode(

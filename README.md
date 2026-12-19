@@ -1,6 +1,13 @@
 # VoyagePlanner
 
-面向同行者共享查看和维护的旅行行程应用。前端使用 React/Vite，后端使用 Flask，数据持久化已经统一迁移到 PostgreSQL。
+面向同行者共享查看和维护的旅行行程应用。当前正在从 React/Vite Web 迁移到 uni-app（Vue 3，H5/小程序/App）；旧 React Web 仍保留，后端使用 Flask，数据持久化已经统一迁移到 PostgreSQL。
+
+## 文档
+
+- [功能模块设计](docs/功能模块设计.md)
+- [前端设计](docs/前端设计.md)
+- [项目进度](docs/PROGRESS.md)
+- [地图 API Key](docs/API_KEYS.md)
 
 ## 功能
 
@@ -11,10 +18,17 @@
 
 ## 地图配置
 
-国内行程使用高德地图，境外行程使用 Google Maps。地点坐标以 WGS84 为统一存储格式，高德渲染时转换为 GCJ-02。地图浏览器 Key 通过 Vite 构建参数注入，后端 Web Service Key 仅保存在运行环境中。
+国内行程默认使用腾讯地图（GCJ-02，与微信小程序 `<map>` 同源），境外行程使用 Google Maps（WGS84）。高德地图保留为回退选项，可通过 `DEFAULT_DOMESTIC_MAP_PROVIDER=amap` 切回。地点坐标以 WGS84 为统一存储格式，腾讯/高德渲染或调用时转换为 GCJ-02。公开的浏览器 Key 由 `GET /api/map-providers` 下发，后端 Web Service Key 仅保存在运行环境中。
+
+腾讯地图需要两个 Key：
+
+- `TENCENT_MAP_SERVICE_KEY`：WebService API Key，供服务端地点搜索、逆地理编码、路线规划使用，不暴露给浏览器。
+- `TENCENT_MAP_JS_KEY`：JavaScript API GL Key，供 H5/App 端渲染地图使用，可公开。
+
+两者都在[腾讯位置服务控制台](https://lbs.qq.com/dev/console/application/mine)的「我的应用」中创建。当前版本仍保留 `AMAP_WEB_SERVICE_KEY` 与高德前端配置，便于回退。
 ## 运行配置
 
-复制 `.env.example` 为 `.env`，然后设置地图密钥、PostgreSQL 用户与密码。真实 `.env`、API Key 和数据库密码不要提交到 Git。
+复制 `.env.example` 为 `.env`，然后设置地图密钥、PostgreSQL 用户与密码。真实 `.env` 和数据库密码不要提交到 Git。地图 Key 的汇总见 [docs/API_KEYS.md](docs/API_KEYS.md)；该文件按项目所有者要求提交，仓库为 public，请自行限制配额和来源。
 
 账号密码登录（A5）还需要：
 

@@ -1,0 +1,26 @@
+/* VoyagePlanner design tokens. uni.scss is injected into every vue style block. */
+$vp-paper: #f7f3e8;
+$vp-paper-deep: #efe7d8;
+$vp-card: #fffcf4;
+$vp-ink: #1f2a2e;
+$vp-muted: #5e6a66;
+$vp-moss: #5b6f4e;
+$vp-moss-dark: #46583d;
+$vp-terracotta: #c96b4a;
+$vp-sun: #e8b84a;
+$vp-line: #d8cdb8;
+$vp-danger: #b14a3a;
+$vp-success: #4f7a5a;
+$vp-shadow: 0 8rpx 30rpx rgba(31, 42, 46, 0.08);
+$vp-radius: 20rpx;
+$vp-radius-sm: 12rpx;
+
+/* Keep the built-in uni variables available to third-party components. */
+$uni-color-primary: $vp-moss;
+$uni-color-success: $vp-success;
+$uni-color-warning: $vp-sun;
+$uni-color-error: $vp-danger;
+$uni-text-color: $vp-ink;
+$uni-text-color-grey: $vp-muted;
+$uni-bg-color: $vp-paper;
+$uni-border-color: $vp-line;

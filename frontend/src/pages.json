@@ -1,0 +1,108 @@
+{
+  "pages": [
+    {
+      "path": "pages/login/index",
+      "style": {
+        "navigationStyle": "custom",
+        "navigationBarTitleText": "登录"
+      }
+    },
+    {
+      "path": "pages/home/index",
+      "style": {
+        "navigationBarTitleText": "我的旅行",
+        "enablePullDownRefresh": true,
+        "backgroundTextStyle": "dark"
+      }
+    },
+    {
+      "path": "pages/profile/index",
+      "style": {
+        "navigationBarTitleText": "我的"
+      }
+    }
+  ],
+  "subPackages": [
+    {
+      "root": "pages-trip",
+      "pages": [
+        {
+          "path": "new",
+          "style": {
+            "navigationBarTitleText": "新建旅行"
+          }
+        },
+        {
+          "path": "workspace",
+          "style": {
+            "navigationBarTitleText": "行程工作区"
+          }
+        },
+        {
+          "path": "details",
+          "style": {
+            "navigationBarTitleText": "行程详情"
+          }
+        },
+        {
+          "path": "expenses",
+          "style": {
+            "navigationBarTitleText": "费用"
+          }
+        },
+        {
+          "path": "checklist",
+          "style": {
+            "navigationBarTitleText": "清单"
+          }
+        },
+        {
+          "path": "pdf",
+          "style": {
+            "navigationBarTitleText": "导出行程"
+          }
+        },
+        {
+          "path": "settings",
+          "style": {
+            "navigationBarTitleText": "行程设置"
+          }
+        },
+        {
+          "path": "place-search",
+          "style": {
+            "navigationBarTitleText": "搜索地点"
+          }
+        },
+        {
+          "path": "attachment",
+          "style": {
+            "navigationBarTitleText": "附件"
+          }
+        }
+      ]
+    }
+  ],
+  "tabBar": {
+    "color": "#5E6A66",
+    "selectedColor": "#5B6F4E",
+    "backgroundColor": "#FFFCF4",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/home/index",
+        "text": "旅行"
+      },
+      {
+        "pagePath": "pages/profile/index",
+        "text": "我的"
+      }
+    ]
+  },
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "VoyagePlanner",
+    "navigationBarBackgroundColor": "#F7F3E8",
+    "backgroundColor": "#F7F3E8"
+  }
+}
