@@ -234,6 +234,11 @@ export default function HomeView({ onOpenTrip, onCreateTrip, selectedSlug, onSel
             {loading && !trips.length && <div className="p-6 text-center text-xs text-slate-400">正在展开旅行地图...</div>}
             {loading && trips.length > 0 && <div className="px-2 pb-1 text-[10px] font-semibold text-slate-500">正在同步最新行程...</div>}
             {error && <div className="p-6 text-center text-xs text-rose-300">{error}</div>}
+            {!loading && !error && !filteredTrips.length && (
+              <div className="p-6 text-center text-xs text-slate-400">
+                {trips.length ? `没有找到与“${query.trim()}”匹配的旅程` : '还没有旅程，点右上角「新建旅行」开始吧'}
+              </div>
+            )}
             {filteredTrips.map((trip) => {
               const selected = selectedSlug === trip.slug;
               return (
