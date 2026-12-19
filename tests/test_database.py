@@ -1,6 +1,6 @@
 import unittest
 
-from backend.database import CHECKLIST_SCHEMA_STATEMENTS, adapt_query
+from backend.database import SCHEMA_PATH, adapt_query
 
 
 class QueryAdapterTests(unittest.TestCase):
@@ -21,18 +21,20 @@ class QueryAdapterTests(unittest.TestCase):
     def test_keeps_postgresql_casts(self):
         self.assertEqual(adapt_query("SELECT '[]'::jsonb"), "SELECT '[]'::jsonb")
 
-class ChecklistSchemaTests(unittest.TestCase):
+class SchemaV3Tests(unittest.TestCase):
+    schema = SCHEMA_PATH.read_text(encoding="utf-8")
+
     def test_defines_checklist_tables_and_cascades(self):
-        schema = "\n".join(CHECKLIST_SCHEMA_STATEMENTS)
-        self.assertIn("CREATE TABLE IF NOT EXISTS checklist_members", schema)
-        self.assertIn("CREATE TABLE IF NOT EXISTS checklist_items", schema)
-        self.assertIn("CREATE TABLE IF NOT EXISTS checklist_item_members", schema)
+        schema = self.schema
+        self.assertIn("CREATE TABLE checklist_items", schema)
+        self.assertIn("CREATE TABLE checklist_assignments", schema)
+        self.assertIn("CREATE TABLE trip_members", schema)
         self.assertGreaterEqual(schema.count("ON DELETE CASCADE"), 4)
 
     def test_defines_trip_indexes(self):
-        schema = "\n".join(CHECKLIST_SCHEMA_STATEMENTS)
-        self.assertIn("checklist_members_trip_idx", schema)
+        schema = self.schema
         self.assertIn("checklist_items_trip_idx", schema)
+        self.assertIn("checklist_assignments_member_idx", schema)
 
 
 if __name__ == "__main__":

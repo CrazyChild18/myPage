@@ -74,6 +74,25 @@ python scripts/migrate_sqlite_to_postgres.py \
 
 `--replace` 是强制确认参数。迁移完成前应保留原 SQLite 文件和上传图片归档，以便回滚。
 
+## PostgreSQL Schema v3
+
+后端启动时读取 `schema-v3.sql`，并以 `schema_migrations.version = 3` 作为是否已应用的判断。v3 把住宿、停留、清单负责人、附件和费用拆成独立表，旧接口字段仍由后端兼容输出。
+
+从 v2 数据库升级时，先在 app 容器内运行一次性迁移脚本（脚本默认读取 `/data/migration/migrate_v2_to_v3.py` 和 `/data/migration/schema-v3.sql`）：
+
+```bash
+docker compose exec voyageplanner python /data/migration/migrate_v2_to_v3.py
+```
+
+脚本会创建并校验 `voyageplanner_v3`，不会修改旧库。确认校验通过后，再切换数据库名：
+
+```sql
+ALTER DATABASE voyageplanner RENAME TO voyageplanner_v2_backup;
+ALTER DATABASE voyageplanner_v3 RENAME TO voyageplanner;
+```
+
+切换前先停止 app 容器，切换后再启动；回滚时反向改名，并使用 `voyageplanner-v2-*` 镜像标签。迁移脚本是 v2 → v3 的一次性工具，切换完成后不要再次对 v3 库运行。
+
 ## 多应用共享数据库
 
 其他 Docker Compose 项目可以加入现有网络：

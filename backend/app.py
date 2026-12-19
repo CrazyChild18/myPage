@@ -5,10 +5,12 @@ import os
 import re
 import time
 import uuid
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import unquote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
+from psycopg.types.json import Jsonb
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
 from flask_compress import Compress
@@ -56,6 +58,7 @@ LEGACY_ACTIVITY_SUBTYPES = {
     "shopping": "shopping",
     "leisure": "leisure",
     "transfer": "layover",
+    "hotel": "other",
 }
 AIRPORT_COORDINATES = {
     "北京首都机场": (40.0801, 116.5847),
@@ -102,39 +105,34 @@ def point_in_mainland_china(lat, lng):
     return 72.004 <= lng <= 137.8347 and 0.8293 <= lat <= 55.8271
 
 
-def infer_trip_map_defaults(db):
-    trips = db.execute("SELECT slug FROM trips").fetchall()
-    for trip in trips:
-        nodes = db.execute(
-            "SELECT lat, lng FROM nodes WHERE trip_slug = ? AND lat IS NOT NULL AND lng IS NOT NULL",
-            (trip["slug"],),
-        ).fetchall()
-        domestic_count = sum(1 for node in nodes if point_in_mainland_china(node["lat"], node["lng"]))
-        is_domestic = bool(nodes) and domestic_count / len(nodes) >= 0.6
+DEFAULT_OWNER_ID = "user-liyunkai"
+DEFAULT_OWNER_NAME = "黎耘恺"
+
+
+def ensure_default_owner(db):
+    """The NAS deployment has a single trusted owner; keep that account active."""
+    row = db.execute("SELECT id FROM users WHERE id = ?", (DEFAULT_OWNER_ID,)).fetchone()
+    if not row:
         db.execute(
-            """UPDATE trips SET
-            trip_region = ?,
-            map_provider = ?,
-            coord_system = ?
-            WHERE slug = ?""",
-            (
-                "domestic" if is_domestic else "overseas",
-                "amap" if is_domestic else "google",
-                "gcj02" if is_domestic else "wgs84",
-                trip["slug"],
-            ),
+            "INSERT INTO users (id, nickname, status) VALUES (?, ?, 'active')",
+            (DEFAULT_OWNER_ID, DEFAULT_OWNER_NAME),
+        )
+    else:
+        db.execute(
+            "UPDATE users SET status = 'active' WHERE id = ? AND status = 'pending'",
+            (DEFAULT_OWNER_ID,),
         )
 
 
 def init_database():
     migrate_database(retries=30, retry_delay=2)
     with connection() as db:
-        count = db.execute("SELECT COUNT(*) AS count FROM trips").fetchone()["count"]
+        ensure_default_owner(db)
+        count = db.execute(
+            "SELECT COUNT(*) AS count FROM trips WHERE deleted_at IS NULL"
+        ).fetchone()["count"]
         if count == 0:
             reset_trip(db)
-            migrate_journey_routes(db)
-            migrate_accommodations_to_stays(db)
-            migrate_activity_nodes(db)
 
 
 def airport_coordinates(place):
@@ -184,25 +182,7 @@ def normalize_node_type(node_type):
     value = str(node_type or "").strip()
     if value == "transport":
         return "transport"
-    if value == "hotel":
-        return "hotel"
     return "activity"
-
-
-def migrate_activity_nodes(db):
-    db.execute("UPDATE nodes SET activity_subtype = '' WHERE type = 'transport'")
-    db.execute("UPDATE nodes SET activity_subtype = 'other' WHERE type = 'hotel'")
-    for legacy_type, subtype in LEGACY_ACTIVITY_SUBTYPES.items():
-        db.execute(
-            """UPDATE nodes SET type = 'activity', activity_subtype = ?
-            WHERE type = ?""",
-            (subtype, legacy_type),
-        )
-    db.execute(
-        """UPDATE nodes SET activity_subtype = 'sightseeing'
-        WHERE type = 'activity' AND activity_subtype NOT IN
-        ('sightseeing', 'meal', 'shopping', 'leisure', 'tour', 'ticketed_event', 'layover', 'errand', 'buffer', 'other')"""
-    )
 
 
 def trip_day_for_date(trip_start_date, value):
@@ -234,21 +214,187 @@ def parse_accommodation_range(dates_text, trip_start_date):
     }
 
 
-def best_lodging_coordinates(db, trip_slug, stay):
-    text = " ".join(
-        str(stay.get(key, ""))
-        for key in ("name", "address", "details")
-    ).lower()
+def date_text(value):
+    if value is None or value == "":
+        return ""
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.isoformat()[:10]
+    return str(value)[:10]
+
+
+def human_time(value):
+    if value is None or value == "":
+        return ""
+    if isinstance(value, datetime.time):
+        return value.strftime("%H:%M")
+    if isinstance(value, datetime.datetime):
+        return value.strftime("%H:%M")
+    text = str(value)
+    return text[:5] if len(text) >= 5 and text[2] == ":" else text
+
+
+def parse_date_value(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime.date):
+        return value
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    return datetime.date.fromisoformat(str(value)[:10])
+
+
+def parse_time_value(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime.time):
+        return value
+    if isinstance(value, datetime.datetime):
+        return value.time().replace(microsecond=0)
+    text = str(value).strip()
+    if not text:
+        return None
+    if ":" in text:
+        hour, minute = text.split(":", 1)
+        try:
+            return datetime.time(int(hour), int(minute[:2]))
+        except (TypeError, ValueError):
+            return None
+    return datetime.time.fromisoformat(text)
+
+
+def trip_row(db, slug):
+    return db.execute(
+        "SELECT * FROM trips WHERE slug = ? AND deleted_at IS NULL",
+        (slug,),
+    ).fetchone()
+
+
+def trip_id_for_slug(db, slug):
+    row = trip_row(db, slug)
+    return row["id"] if row else None
+
+
+def is_hotel_like(title):
+    text = str(title or "")
+    return any(token in text for token in ("酒店", "旅馆", "民宿", "木屋", "住宿", "Hotel", "Hostel", "Apart", "Cabin", "Lodge"))
+
+
+def seed_storage_url(url, owner_type, owner_id):
+    return f"{str(url).strip()}#{owner_type}-{owner_id}"
+
+
+def public_image_url(storage_key):
+    key = str(storage_key or "").strip()
+    if not key:
+        return ""
+    key = key.split("#", 1)[0]
+    if key.startswith("http://") or key.startswith("https://") or key.startswith("/"):
+        return key
+    if key.startswith("data:"):
+        return key
+    return f"/uploads/{key}"
+
+
+def image_urls_from_source(source):
+    urls = []
+    for key in ("image_url", "image_urls"):
+        value = source.get(key)
+        if isinstance(value, str):
+            value = [value]
+        if isinstance(value, list):
+            for item in value:
+                text = str(item or "").strip()
+                if text:
+                    urls.append(text)
+    return list(dict.fromkeys(urls))
+
+
+def ensure_attachment(db, trip_id, owner_type, owner_id, url, sort_order=0):
+    url = str(url or "").strip()
+    if not url:
+        return None
+    existing = db.execute(
+        """SELECT id FROM attachments
+        WHERE owner_type = ? AND owner_id = ? AND storage_key = ? AND deleted_at IS NULL""",
+        (owner_type, owner_id, url),
+    ).fetchone()
+    if existing:
+        return existing["id"]
+    attachment_id = f"att-{uuid.uuid4().hex[:12]}"
+    filename = Path(urlparse(url).path).name or f"{owner_type}-{owner_id}"
+    db.execute(
+        """INSERT INTO attachments
+        (id, trip_id, owner_type, owner_id, kind, original_name, storage_key, mime_type, size_bytes, sort_order)
+        VALUES (?, ?, ?, ?, 'image', ?, ?, 'application/octet-stream', 0, ?)""",
+        (attachment_id, trip_id, owner_type, owner_id, filename, url, int(sort_order)),
+    )
+    return attachment_id
+
+
+def sync_owner_attachments(db, trip_id, owner_type, owner_id, urls):
+    urls = [str(url).strip() for url in (urls or []) if str(url).strip()]
+    wanted = set(urls)
+    existing = db.execute(
+        """SELECT id, storage_key FROM attachments
+        WHERE owner_type = ? AND owner_id = ? AND deleted_at IS NULL""",
+        (owner_type, owner_id),
+    ).fetchall()
+    for row in existing:
+        if row["storage_key"] not in wanted:
+            db.execute(
+                "UPDATE attachments SET deleted_at = now(), updated_at = now() WHERE id = ?",
+                (row["id"],),
+            )
+    for index, url in enumerate(urls):
+        row = db.execute(
+            """SELECT id FROM attachments
+            WHERE owner_type = ? AND owner_id = ? AND storage_key = ? AND deleted_at IS NULL""",
+            (owner_type, owner_id, url),
+        ).fetchone()
+        if row:
+            db.execute(
+                "UPDATE attachments SET sort_order = ?, updated_at = now() WHERE id = ?",
+                (index, row["id"]),
+            )
+        else:
+            ensure_attachment(db, trip_id, owner_type, owner_id, url, index)
+
+
+def image_urls_from_owner(db, owner_type, owner_id, cover_attachment_id=None):
     rows = db.execute(
-        """SELECT title, description, city, address, lat, lng, timezone, place_provider, provider_place_id, coord_system
-        FROM nodes WHERE trip_slug = ? AND type = 'hotel'""",
-        (trip_slug,),
+        """SELECT id, storage_key FROM attachments
+        WHERE owner_type = ? AND owner_id = ? AND deleted_at IS NULL
+        ORDER BY sort_order, created_at, id""",
+        (owner_type, owner_id),
+    ).fetchall()
+    urls = [public_image_url(row["storage_key"]) for row in rows]
+    if cover_attachment_id:
+        cover = next(
+            (
+                public_image_url(row["storage_key"])
+                for row in rows
+                if row["id"] == cover_attachment_id
+            ),
+            None,
+        )
+        if cover and cover in urls:
+            urls.remove(cover)
+            urls.insert(0, cover)
+    return urls
+
+
+def best_lodging_node(db, trip_id, stay):
+    text = " ".join(str(stay.get(key, "")) for key in ("name", "address", "details")).lower()
+    rows = db.execute(
+        """SELECT id, title, description, city, address, lat, lng, timezone
+        FROM nodes WHERE trip_id = ? AND deleted_at IS NULL AND type = 'activity'""",
+        (trip_id,),
     ).fetchall()
     if not rows:
         return None
     scored = []
     for row in rows:
-        row_text = " ".join(str(row[key] or "") for key in ("title", "description", "city", "address")).lower()
+        row_text = " ".join(str(row.get(key) or "") for key in ("title", "description", "city", "address")).lower()
         score = 0
         for token in re.findall(r"[\w\u4e00-\u9fff]+", text):
             if len(token) >= 2 and token in row_text:
@@ -258,153 +404,408 @@ def best_lodging_coordinates(db, trip_slug, stay):
     return scored[0][1] if scored and scored[0][0] > 0 else rows[0]
 
 
-def migrate_accommodations_to_stays(db):
-    trips = db.execute("SELECT slug, start_date, accommodations FROM trips").fetchall()
-    for trip in trips:
-        existing_count = db.execute("SELECT COUNT(*) AS count FROM lodgings WHERE trip_slug = ?", (trip["slug"],)).fetchone()["count"]
-        if existing_count:
-            continue
+def node_row_to_api(db, row, trip):
+    title = row.get("title") or ""
+    if row.get("type") == "transport":
+        node_type = "transport"
+        activity_subtype = ""
+    elif is_hotel_like(title):
+        node_type = "hotel"
+        activity_subtype = row.get("activity_subtype") or "other"
+    else:
+        node_type = "activity"
+        activity_subtype = row.get("activity_subtype") or "sightseeing"
+    start_date = row.get("start_date")
+    end_date = row.get("end_date")
+    arrival_date = row.get("arrival_date")
+    start_time = row.get("start_time")
+    arrival_time = row.get("arrival_time")
+    end_time = row.get("end_time") or arrival_time
+    day = int(row.get("day") or 0) if row.get("day") is not None else 0
+    end_day = day
+    if end_date and start_date:
+        end_day = day + max(0, (end_date - start_date).days) if day else 0
+    if arrival_date and start_date:
+        end_day = day + max(0, (arrival_date - start_date).days) if day else 0
+    elif arrival_time and start_time and arrival_time < start_time:
+        end_day = day + 1 if day else 0
+    image_urls = image_urls_from_owner(db, "node", row["id"], row.get("cover_attachment_id"))
+    return {
+        "id": row["id"],
+        "title": title,
+        "description": row.get("description") or "",
+        "type": node_type,
+        "activity_subtype": activity_subtype,
+        "time": human_time(start_time),
+        "day": day,
+        "date": date_text(start_date),
+        "end_time": human_time(end_time),
+        "end_day": end_day,
+        "end_date": date_text(end_date or arrival_date or start_date),
+        "timezone": row.get("timezone") or trip.get("timezone") or "",
+        "city": row.get("city") or "",
+        "address": row.get("address") or "",
+        "lat": float(row["lat"]) if row.get("lat") is not None else 0,
+        "lng": float(row["lng"]) if row.get("lng") is not None else 0,
+        "status": row.get("status") or "planned",
+        "image_url": image_urls[0] if image_urls else "",
+        "image_urls": image_urls,
+        "transport_mode": row.get("transport_mode") or "",
+        "departure_place": row.get("departure_place") or "",
+        "arrival_place": row.get("arrival_place") or "",
+        "departure_timezone": row.get("departure_timezone") or "",
+        "arrival_timezone": row.get("arrival_timezone") or "",
+        "arrival_time": human_time(arrival_time),
+        "arrival_date": date_text(arrival_date),
+        "service_number": row.get("service_number") or "",
+        "duration": format_duration(row.get("duration_seconds")),
+        "departure_lat": row.get("departure_lat"),
+        "departure_lng": row.get("departure_lng"),
+        "arrival_lat": row.get("arrival_lat"),
+        "arrival_lng": row.get("arrival_lng"),
+        "place_provider": row.get("place_provider") or "manual",
+        "provider_place_id": row.get("provider_place_id") or "",
+        "coord_system": row.get("coord_system") or "wgs84",
+        "departure_place_provider": row.get("departure_provider") or "manual",
+        "departure_provider_place_id": row.get("departure_provider_place_id") or "",
+        "arrival_place_provider": row.get("arrival_provider") or "manual",
+        "arrival_provider_place_id": row.get("arrival_provider_place_id") or "",
+    }
+
+
+def lodging_row_to_api(db, row, trip):
+    urls = image_urls_from_owner(db, "lodging", row["id"], row.get("cover_attachment_id"))
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "address": row.get("address") or "",
+        "city": row.get("city") or "",
+        "lat": float(row["lat"]) if row.get("lat") is not None else 0,
+        "lng": float(row["lng"]) if row.get("lng") is not None else 0,
+        "timezone": row.get("timezone") or trip.get("timezone") or "",
+        "image_url": urls[0] if urls else "",
+        "image_urls": urls,
+        "booking_site": "",
+        "reservation_no": "",
+        "notes": row.get("notes") or "",
+        "place_provider": row.get("place_provider") or "manual",
+        "provider_place_id": row.get("provider_place_id") or "",
+        "coord_system": row.get("coord_system") or "wgs84",
+    }
+
+
+def stay_row_to_api(db, row, trip, price_by_stay):
+    urls = image_urls_from_owner(db, "stay", row["id"], row.get("cover_attachment_id"))
+    prices = price_by_stay.get(row["id"], [])
+    price = ""
+    if prices:
         try:
-            stays = json.loads(trip["accommodations"] or "[]")
-        except json.JSONDecodeError:
-            stays = []
-        for index, stay in enumerate(stays):
-            if not isinstance(stay, dict) or not stay.get("name"):
-                continue
-            matched_node = best_lodging_coordinates(db, trip["slug"], stay)
-            lodging_id = f"lodging-{uuid.uuid4().hex[:12]}"
-            image_urls = [stay.get("image_url")] if stay.get("image_url") else []
-            db.execute(
-                """INSERT INTO lodgings
-                (id, trip_slug, name, address, city, lat, lng, timezone, image_url, image_urls,
-                booking_site, reservation_no, notes, place_provider, provider_place_id, coord_system)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    lodging_id,
-                    trip["slug"],
-                    str(stay.get("name", "")).strip(),
-                    str(stay.get("address", "")).strip(),
-                    str(matched_node["city"] if matched_node else "").strip(),
-                    float(matched_node["lat"] if matched_node else 0),
-                    float(matched_node["lng"] if matched_node else 0),
-                    str(matched_node["timezone"] if matched_node else "").strip(),
-                    image_urls[0] if image_urls else "",
-                    json.dumps(image_urls, ensure_ascii=False),
-                    "爱彼迎",
-                    "",
-                    str(stay.get("details", "")).strip(),
-                    str(matched_node["place_provider"] if matched_node else "manual").strip() or "manual",
-                    str(matched_node["provider_place_id"] if matched_node else "").strip(),
-                    str(matched_node["coord_system"] if matched_node else "wgs84").strip() or "wgs84",
-                ),
-            )
-            date_range = parse_accommodation_range(stay.get("dates", ""), trip["start_date"])
-            if not date_range:
-                continue
-            db.execute(
-                """INSERT INTO stays
-                (id, trip_slug, lodging_id, check_in_day, check_in_date, check_in_time,
-                check_out_day, check_out_date, check_out_time, guests, room_type, price, status, notes)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?)""",
-                (
-                    f"stay-{uuid.uuid4().hex[:12]}",
-                    trip["slug"],
-                    lodging_id,
-                    date_range["check_in_day"],
-                    date_range["check_in_date"],
-                    "18:00" if index == 0 else "15:00",
-                    date_range["check_out_day"],
-                    date_range["check_out_date"],
-                    "09:00" if index == 0 else "11:00",
-                    0,
-                    "",
-                    "",
-                    str(stay.get("details", "")).strip(),
-                ),
-            )
+            total = sum(Decimal(str(value)) for value in prices)
+            price = f"{total:.2f}"
+        except Exception:
+            price = str(prices[0])
+    return {
+        "id": row["id"],
+        "lodging_id": row["lodging_id"],
+        "check_in_day": int(row.get("check_in_day") or 0),
+        "check_in_date": date_text(row.get("check_in_date")),
+        "check_in_time": human_time(row.get("check_in_time")),
+        "check_out_day": int(row.get("check_out_day") or 0),
+        "check_out_date": date_text(row.get("check_out_date")),
+        "check_out_time": human_time(row.get("check_out_time")),
+        "guests": int(row["guests"]) if row.get("guests") is not None else 0,
+        "room_type": row.get("room_type") or "",
+        "booking_site": row.get("booking_site") or "",
+        "reservation_no": row.get("reservation_no") or "",
+        "price": price,
+        "status": row.get("status") or "planned",
+        "notes": row.get("notes") or "",
+        "image_urls": urls,
+    }
+
+
+def node_api_by_id(db, node_id):
+    row = db.execute(
+        "SELECT * FROM nodes_with_day WHERE id = ? AND deleted_at IS NULL", (node_id,)
+    ).fetchone()
+    if not row:
+        return None
+    trip = db.execute("SELECT * FROM trips WHERE id = ?", (row["trip_id"],)).fetchone()
+    return node_row_to_api(db, row, trip)
 
 
 def reset_trip(db):
-    db.execute("DELETE FROM trips WHERE slug = ?", (TRIP["slug"],))
+    slug = TRIP["slug"]
+    existing = trip_row(db, slug)
+    if existing:
+        db.execute("DELETE FROM trips WHERE id = ?", (existing["id"],))
+    trip_id = slug
+    title = TRIP["title"]
+    text = f"{slug} {title}".lower()
+    if "iceland" in text or "冰岛" in text:
+        timezone = "Atlantic/Reykjavik"
+    elif TRIP.get("trip_region") == "domestic":
+        timezone = "Asia/Shanghai"
+    else:
+        timezone = "UTC"
     db.execute(
         """INSERT INTO trips
-        (slug, title, subtitle, start_date, end_date, travelers, origin, summary, car, car_image_url, trip_region, map_provider, coord_system, accommodations)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (id, slug, owner_id, title, subtitle, summary, origin, car, travelers, start_date, end_date,
+        timezone, trip_region, map_provider, coord_system, status, visibility)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planning', 'private')""",
         (
-            TRIP["slug"], TRIP["title"], TRIP["subtitle"], TRIP["start_date"], TRIP["end_date"],
-            TRIP["travelers"], TRIP["origin"], TRIP["summary"], TRIP["car"], TRIP["car_image_url"],
-            TRIP.get("trip_region", "overseas"), TRIP.get("map_provider", "google"), TRIP.get("coord_system", "wgs84"),
-            json.dumps(TRIP["accommodations"], ensure_ascii=False),
+            trip_id,
+            slug,
+            DEFAULT_OWNER_ID,
+            title,
+            TRIP["subtitle"],
+            TRIP["summary"],
+            TRIP["origin"],
+            TRIP["car"],
+            max(1, int(TRIP["travelers"])),
+            parse_date_value(TRIP["start_date"]),
+            parse_date_value(TRIP["end_date"]),
+            timezone,
+            TRIP.get("trip_region", "overseas"),
+            TRIP.get("map_provider", "google"),
+            TRIP.get("coord_system", "wgs84"),
         ),
     )
-    db.executemany(
-        """INSERT INTO nodes
-        (id, trip_slug, title, description, type, activity_subtype, time, day, date, city, address, lat, lng, status, image_url, image_urls)
-        VALUES (:id, :trip_slug, :title, :description, :type, :activity_subtype, :time, :day, :date, :city, :address, :lat, :lng, :status, :image_url, :image_urls)""",
-        [
+    db.execute(
+        """INSERT INTO trip_members (id, trip_id, user_id, name, role, state, sort_order)
+        VALUES (?, ?, ?, ?, 'owner', 'active', 0)""",
+        (f"tm-{trip_id}-owner", trip_id, DEFAULT_OWNER_ID, DEFAULT_OWNER_NAME),
+    )
+    for index in range(1, max(1, int(TRIP["travelers"]))):
+        db.execute(
+            """INSERT INTO trip_members (id, trip_id, name, role, state, sort_order, avatar_color)
+            VALUES (?, ?, ?, 'editor', 'active', ?, ?)""",
+            (
+                f"tm-{trip_id}-{index + 1}",
+                trip_id,
+                f"\u6210\u5458{index + 1}",
+                index,
+                CHECKLIST_MEMBER_COLORS[index % len(CHECKLIST_MEMBER_COLORS)],
+            ),
+        )
+
+    node_rows = []
+    for item in NODES:
+        raw_type = str(item.get("type") or "activity").strip()
+        v3_type = "transport" if raw_type == "transport" else "activity"
+        if v3_type == "transport":
+            activity_subtype = None
+        elif raw_type == "hotel":
+            activity_subtype = "other"
+        else:
+            activity_subtype = normalize_activity_subtype(raw_type, item.get("activity_subtype"))
+        status = str(item.get("status") or "planned").strip()
+        if status not in {"planned", "ongoing", "completed", "unscheduled", "cancelled"}:
+            status = "planned"
+        unscheduled = status == "unscheduled"
+        start_date = None if unscheduled else parse_date_value(item.get("date"))
+        start_time = None if unscheduled else parse_time_value(item.get("time"))
+        end_date = None if unscheduled else parse_date_value(item.get("end_date") or item.get("arrival_date") or item.get("date"))
+        end_time = None if unscheduled else parse_time_value(item.get("end_time") or item.get("arrival_time") or item.get("time"))
+        node_rows.append(
             {
-                **item,
-                "trip_slug": TRIP["slug"],
-                "type": normalize_node_type(item.get("type")),
-                "activity_subtype": normalize_activity_subtype(item.get("type"), item.get("activity_subtype")),
-                "address": "",
-                "image_urls": json.dumps([item["image_url"]] if item.get("image_url") else []),
+                "id": item["id"],
+                "trip_id": trip_id,
+                "title": item["title"],
+                "description": item.get("description", ""),
+                "type": v3_type,
+                "activity_subtype": activity_subtype,
+                "start_date": start_date,
+                "start_time": start_time,
+                "end_date": end_date,
+                "end_time": end_time,
+                "timezone": item.get("timezone") or timezone,
+                "city": item.get("city", ""),
+                "address": item.get("address", ""),
+                "lat": float(item["lat"]),
+                "lng": float(item["lng"]),
+                "place_provider": item.get("place_provider") or "manual",
+                "provider_place_id": item.get("provider_place_id") or "",
+                "coord_system": item.get("coord_system") or "wgs84",
+                "status": status,
+                "transport_mode": item.get("transport_mode"),
+                "service_number": item.get("service_number") or "",
+                "departure_place": item.get("departure_place") or "",
+                "departure_lat": item.get("departure_lat"),
+                "departure_lng": item.get("departure_lng"),
+                "departure_provider": item.get("departure_place_provider") or "manual",
+                "departure_provider_place_id": item.get("departure_provider_place_id") or "",
+                "departure_timezone": item.get("departure_timezone") or "",
+                "arrival_date": None if unscheduled else parse_date_value(item.get("arrival_date")),
+                "arrival_time": None if unscheduled else parse_time_value(item.get("arrival_time")),
+                "arrival_place": item.get("arrival_place") or "",
+                "arrival_lat": item.get("arrival_lat"),
+                "arrival_lng": item.get("arrival_lng"),
+                "arrival_provider": item.get("arrival_place_provider") or "manual",
+                "arrival_provider_place_id": item.get("arrival_provider_place_id") or "",
+                "arrival_timezone": item.get("arrival_timezone") or "",
+                "duration_seconds": item.get("duration_seconds"),
             }
-            for item in NODES
-        ],
-    )
+        )
     db.executemany(
-        """INSERT INTO edges
-        (id, trip_slug, source, target, transport_type, duration, distance)
-        VALUES (:id, :trip_slug, :source, :target, :transport_type, :duration, :distance)""",
-        [{**item, "trip_slug": TRIP["slug"]} for item in EDGES],
+        """INSERT INTO nodes (
+            id, trip_id, title, description, type, activity_subtype,
+            start_date, start_time, end_date, end_time, timezone,
+            city, address, lat, lng,
+            place_provider, provider_place_id, coord_system, status,
+            transport_mode, service_number,
+            departure_place, departure_lat, departure_lng,
+            departure_provider, departure_provider_place_id, departure_timezone,
+            arrival_date, arrival_time, arrival_place, arrival_lat, arrival_lng,
+            arrival_provider, arrival_provider_place_id, arrival_timezone,
+            duration_seconds
+        ) VALUES (
+            :id, :trip_id, :title, :description, :type, :activity_subtype,
+            :start_date, :start_time, :end_date, :end_time, :timezone,
+            :city, :address, :lat, :lng,
+            :place_provider, :provider_place_id, :coord_system, :status,
+            :transport_mode, :service_number,
+            :departure_place, :departure_lat, :departure_lng,
+            :departure_provider, :departure_provider_place_id, :departure_timezone,
+            :arrival_date, :arrival_time, :arrival_place, :arrival_lat, :arrival_lng,
+            :arrival_provider, :arrival_provider_place_id, :arrival_timezone,
+            :duration_seconds
+        )""",
+        node_rows,
     )
+    node_ids = {item["id"] for item in NODES}
+    edge_rows = []
+    for index, item in enumerate(EDGES):
+        if item["source"] not in node_ids or item["target"] not in node_ids:
+            continue
+        transport_type = str(item.get("transport_type") or "car").strip()
+        if transport_type not in EDGE_TRANSPORT_TYPES:
+            transport_type = "car"
+        edge_rows.append(
+            {
+                "id": item["id"],
+                "trip_id": trip_id,
+                "source_node_id": item["source"],
+                "target_node_id": item["target"],
+                "transport_type": transport_type,
+                "sort_order": index,
+            }
+        )
+    if edge_rows:
+        db.executemany(
+            """INSERT INTO edges
+            (id, trip_id, source_node_id, target_node_id, transport_type, sort_order)
+            VALUES (:id, :trip_id, :source_node_id, :target_node_id, :transport_type, :sort_order)""",
+            edge_rows,
+        )
 
+    node_cover = None
+    for item in NODES:
+        image_url = str(item.get("image_url") or "").strip()
+        if not image_url:
+            continue
+        attachment_id = ensure_attachment(
+            db,
+            trip_id,
+            "node",
+            item["id"],
+            seed_storage_url(image_url, "node", item["id"]),
+            0,
+        )
+        if attachment_id:
+            db.execute("UPDATE nodes SET cover_attachment_id = ? WHERE id = ?", (attachment_id, item["id"]))
+            if node_cover is None and item.get("status") != "unscheduled":
+                node_cover = attachment_id
+    car_image = str(TRIP.get("car_image_url") or "").strip()
+    car_attachment = None
+    if car_image:
+        car_attachment = ensure_attachment(
+            db,
+            trip_id,
+            "trip",
+            trip_id,
+            seed_storage_url(car_image, "trip", trip_id),
+            0,
+        )
+    if node_cover or car_attachment:
+        db.execute(
+            "UPDATE trips SET cover_attachment_id = ? WHERE id = ?",
+            (node_cover or car_attachment, trip_id),
+        )
 
-def image_urls_from_source(source):
-    item = dict(source)
-    image_urls = item.get("image_urls")
-    if isinstance(image_urls, str):
-        try:
-            image_urls = json.loads(image_urls)
-        except json.JSONDecodeError:
-            image_urls = [image_urls]
-    elif image_urls and not isinstance(image_urls, list):
-        image_urls = [image_urls]
-
-    urls = [str(url).strip() for url in (image_urls or []) if str(url).strip()]
-    legacy_image = str(item.get("image_url", "")).strip()
-    if legacy_image and legacy_image not in urls:
-        urls.insert(0, legacy_image)
-    return urls
-
-
-def row_to_node(row):
-    item = dict(row)
-    item["image_urls"] = image_urls_from_source(item)
-    return item
-
-
-def row_to_lodging(row):
-    item = dict(row)
-    item["image_urls"] = image_urls_from_source(item)
-    return item
-
-
-def row_to_stay(row):
-    return dict(row)
+    for accommodation in TRIP.get("accommodations") or []:
+        if not isinstance(accommodation, dict) or not accommodation.get("name"):
+            continue
+        matched = best_lodging_node(db, trip_id, accommodation)
+        lodging_id = f"lodging-{uuid.uuid4().hex[:12]}"
+        image_urls = [str(accommodation.get("image_url")).strip()] if accommodation.get("image_url") else []
+        db.execute(
+            """INSERT INTO lodgings
+            (id, trip_id, name, address, city, lat, lng, timezone, notes,
+            place_provider, provider_place_id, coord_system)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                lodging_id,
+                trip_id,
+                str(accommodation.get("name", "")).strip(),
+                str(accommodation.get("address", "")).strip(),
+                str(matched["city"] if matched else "").strip(),
+                float(matched["lat"] if matched else 0),
+                float(matched["lng"] if matched else 0),
+                str(matched["timezone"] if matched else "").strip() or timezone,
+                str(accommodation.get("details", "")).strip(),
+                "manual",
+                "",
+                "wgs84",
+            ),
+        )
+        sync_owner_attachments(
+            db,
+            trip_id,
+            "lodging",
+            lodging_id,
+            [seed_storage_url(url, "lodging", lodging_id) for url in image_urls],
+        )
+        date_range = parse_accommodation_range(accommodation.get("dates", ""), TRIP["start_date"])
+        if not date_range:
+            continue
+        db.execute(
+            """INSERT INTO stays
+            (id, trip_id, lodging_id, check_in_date, check_in_time, check_out_date, check_out_time,
+            timezone, guests, room_type, booking_site, reservation_no, status, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?)""",
+            (
+                f"stay-{uuid.uuid4().hex[:12]}",
+                trip_id,
+                lodging_id,
+                parse_date_value(date_range["check_in_date"]),
+                parse_time_value("18:00"),
+                parse_date_value(date_range["check_out_date"]),
+                parse_time_value("11:00"),
+                timezone,
+                0,
+                "",
+                "",
+                "",
+                str(accommodation.get("details", "")).strip(),
+            ),
+        )
 
 
 def row_to_edge(row):
     item = dict(row)
+    item["source"] = item.pop("source_node_id")
+    item["target"] = item.pop("target_node_id")
     item["transportType"] = item.pop("transport_type")
     item["sourceAnchor"] = item.pop("source_anchor", "place")
     item["targetAnchor"] = item.pop("target_anchor", "place")
     item["linkKind"] = item.pop("link_kind", "connection")
     item["routePreference"] = item.pop("route_preference", "recommended")
-    item["isManual"] = bool(item.pop("is_manual", 0))
-    item["isLocked"] = bool(item.pop("is_locked", 0))
+    item["isManual"] = bool(item.pop("is_manual", False))
+    item["isLocked"] = bool(item.pop("is_locked", False))
     item["displayStatus"] = item.pop("display_status", "visible")
+    for key in ("trip_id", "created_at", "updated_at", "deleted_at", "revision", "sort_order"):
+        item.pop(key, None)
     return item
 
 
@@ -437,107 +838,140 @@ def encode_polyline(points, precision=5):
 
 def row_to_route_segment(row):
     item = dict(row)
-    try:
-        geometry = json.loads(item.pop("geometry_json") or "[]")
-    except json.JSONDecodeError:
+    geometry = item.pop("geometry", None)
+    if isinstance(geometry, str):
+        try:
+            geometry = json.loads(geometry)
+        except json.JSONDecodeError:
+            geometry = []
+    if not isinstance(geometry, list):
         geometry = []
-    geometry = geometry if isinstance(geometry, list) else []
-    item["geometryEncoded"] = encode_polyline(geometry)
+    points = []
+    for point in geometry:
+        if isinstance(point, (list, tuple)) and len(point) >= 2:
+            points.append([point[1], point[0]])
+    item["geometryEncoded"] = encode_polyline(points)
     item["linkType"] = item.pop("link_type")
     item["linkId"] = item.pop("link_id")
     item["travelMode"] = item.pop("travel_mode")
-    item.pop("geometry_format")
+    item.pop("geometry_format", None)
     item["geometryFormat"] = "encoded_polyline"
     item["coordSystem"] = item.pop("coord_system")
     item["distanceMeters"] = item.pop("distance_meters")
     item["durationSeconds"] = item.pop("duration_seconds")
     item["distanceText"] = item.pop("distance_text")
     item["durationText"] = item.pop("duration_text")
-    item["expiresAt"] = item.pop("expires_at")
+    status = item.pop("status")
+    item["status"] = {"stale": "fallback", "error": "failed"}.get(status, status)
+    expires = item.pop("expires_at")
+    item["expiresAt"] = expires.timestamp() if hasattr(expires, "timestamp") else (expires or 0)
     item["errorMessage"] = item.pop("error_message")
-    item["requestedAt"] = item.pop("requested_at")
+    requested = item.pop("requested_at")
+    item["requestedAt"] = requested.timestamp() if hasattr(requested, "timestamp") else (requested or 0)
+    for key in ("trip_id", "created_at", "updated_at", "deleted_at", "revision", "request_fingerprint"):
+        item.pop(key, None)
     return item
 
 
 def route_segments_for_trip(db, slug):
+    trip_id = trip_id_for_slug(db, slug)
+    if not trip_id:
+        return []
     return [
         row_to_route_segment(row)
         for row in db.execute(
-            """SELECT id, link_type, link_id, provider, travel_mode, origin_lat, origin_lng,
-            destination_lat, destination_lng, geometry_format, geometry_json, coord_system,
-            distance_meters, duration_seconds, distance_text, duration_text, status,
-            expires_at, error_message, requested_at
-            FROM route_segments WHERE trip_slug = ? ORDER BY link_type, link_id""",
-            (slug,),
+            """SELECT * FROM route_segments WHERE trip_id = ? ORDER BY link_type, link_id""",
+            (trip_id,),
         )
     ]
 
 
 def serialize_trip(db, slug, include_route_segments=True):
-    trip = db.execute("SELECT * FROM trips WHERE slug = ?", (slug,)).fetchone()
+    trip = trip_row(db, slug)
     if not trip:
         return None
     result = dict(trip)
-    result["accommodations"] = json.loads(result["accommodations"])
+    result["start_date"] = date_text(result.get("start_date"))
+    result["end_date"] = date_text(result.get("end_date"))
+    car_urls = image_urls_from_owner(db, "trip", trip["id"], trip.get("cover_attachment_id"))
+    result["car_image_url"] = car_urls[0] if car_urls else ""
     result["nodes"] = [
-        row_to_node(row)
+        node_row_to_api(db, row, trip)
         for row in db.execute(
-            """SELECT id, title, description, type, activity_subtype, time, day, date, city, address, lat, lng, status,
-            end_time, end_day, end_date, timezone, image_url, image_urls, transport_mode, departure_place, arrival_place,
-            departure_timezone, arrival_timezone, arrival_time,
-            arrival_date, service_number, duration, departure_lat, departure_lng, arrival_lat, arrival_lng,
-            place_provider, provider_place_id, coord_system, departure_place_provider, departure_provider_place_id,
-            arrival_place_provider, arrival_provider_place_id
-            FROM nodes WHERE trip_slug = ?
-            ORDER BY CASE WHEN status = 'unscheduled' THEN 1 ELSE 0 END, day, time, title""",
-            (slug,),
-        )
+            """SELECT * FROM nodes_with_day
+            WHERE trip_id = ? AND deleted_at IS NULL
+            ORDER BY CASE WHEN status = 'unscheduled' THEN 1 ELSE 0 END,
+            COALESCE(day, 0), COALESCE(start_time, '00:00'::time), title""",
+            (trip["id"],),
+        ).fetchall()
     ]
-    result["edges"] = [
-        row_to_edge(row)
-        for row in db.execute(
-            """SELECT id, source, target, source_anchor, target_anchor, link_kind,
-            transport_type, route_preference, is_manual,
-            is_locked, display_status, duration, distance
-            FROM edges WHERE trip_slug = ? ORDER BY sort_order, id""",
-            (slug,),
-        )
+    segments = route_segments_for_trip(db, slug) if include_route_segments else []
+    segment_by_edge = {item["linkId"]: item for item in segments if item["linkType"] == "edge"}
+    edges = []
+    for row in db.execute(
+        """SELECT * FROM edges WHERE trip_id = ? AND deleted_at IS NULL ORDER BY sort_order, id""",
+        (trip["id"],),
+    ).fetchall():
+        item = row_to_edge(row)
+        segment = segment_by_edge.get(item["id"])
+        item["distance"] = segment.get("distanceText") if segment and segment.get("distanceText") else None
+        item["duration"] = segment.get("durationText") if segment and segment.get("durationText") else None
+        edges.append(item)
+    result["edges"] = edges
+    result["routeSegments"] = segments
+
+    expense_rows = db.execute(
+        """SELECT stay_id, amount FROM expenses
+        WHERE trip_id = ? AND deleted_at IS NULL AND stay_id IS NOT NULL
+        ORDER BY created_at, id""",
+        (trip["id"],),
+    ).fetchall()
+    price_by_stay = {}
+    for expense in expense_rows:
+        if expense.get("amount") is not None:
+            price_by_stay.setdefault(expense["stay_id"], []).append(expense["amount"])
+
+    stay_rows = db.execute(
+        """SELECT * FROM stays_with_day
+        WHERE trip_id = ? AND deleted_at IS NULL
+        ORDER BY check_in_date, check_in_time, id""",
+        (trip["id"],),
+    ).fetchall()
+    stays = [stay_row_to_api(db, row, trip, price_by_stay) for row in stay_rows]
+    result["stays"] = stays
+
+    lodging_rows = db.execute(
+        """SELECT * FROM lodgings WHERE trip_id = ? AND deleted_at IS NULL ORDER BY name""",
+        (trip["id"],),
+    ).fetchall()
+    primary_stay = {}
+    for row in stay_rows:
+        if row.get("status") == "cancelled":
+            continue
+        primary_stay.setdefault(row["lodging_id"], row)
+    lodgings = []
+    for row in lodging_rows:
+        item = lodging_row_to_api(db, row, trip)
+        stay = primary_stay.get(row["id"])
+        if stay:
+            item["booking_site"] = stay.get("booking_site") or ""
+            item["reservation_no"] = stay.get("reservation_no") or ""
+        lodgings.append(item)
+    result["lodgings"] = lodgings
+
+    lodging_by_id = {item["id"]: item for item in lodgings}
+    result["accommodations"] = [
+        {
+            "name": lodging_by_id.get(stay["lodging_id"], {}).get("name", "\u4f4f\u5bbf\u5f85\u8865\u5145"),
+            "dates": f"{stay['check_in_date']} \u5165\u4f4f\uff0c{stay['check_out_date']} \u9000\u623f",
+            "address": lodging_by_id.get(stay["lodging_id"], {}).get("address", ""),
+            "details": lodging_by_id.get(stay["lodging_id"], {}).get("notes", "") or stay.get("notes", ""),
+            "image_url": lodging_by_id.get(stay["lodging_id"], {}).get("image_url", ""),
+        }
+        for stay in stays
+        if stay.get("status") != "cancelled"
     ]
-    result["routeSegments"] = route_segments_for_trip(db, slug) if include_route_segments else []
-    result["lodgings"] = [
-        row_to_lodging(row)
-        for row in db.execute(
-            """SELECT id, name, address, city, lat, lng, timezone, image_url, image_urls,
-            booking_site, reservation_no, notes, place_provider, provider_place_id, coord_system
-            FROM lodgings WHERE trip_slug = ? ORDER BY name""",
-            (slug,),
-        )
-    ]
-    result["stays"] = [
-        row_to_stay(row)
-        for row in db.execute(
-            """SELECT id, lodging_id, check_in_day, check_in_date, check_in_time,
-            check_out_day, check_out_date, check_out_time, guests, room_type, price, status, notes
-            FROM stays WHERE trip_slug = ? ORDER BY check_in_date, check_in_time""",
-            (slug,),
-        )
-    ]
-    if result["stays"]:
-        lodging_lookup = {item["id"]: item for item in result["lodgings"]}
-        result["accommodations"] = [
-            {
-                "name": lodging_lookup.get(stay["lodging_id"], {}).get("name", "住宿待补充"),
-                "dates": f"{stay['check_in_date']} 入住，{stay['check_out_date']} 退房",
-                "address": lodging_lookup.get(stay["lodging_id"], {}).get("address", ""),
-                "details": lodging_lookup.get(stay["lodging_id"], {}).get("notes", "") or stay.get("notes", ""),
-                "image_url": lodging_lookup.get(stay["lodging_id"], {}).get("image_url", ""),
-            }
-            for stay in result["stays"]
-            if stay.get("status") != "cancelled"
-        ]
     return result
-
-
 KNOWN_TRIP_CENTERS = (
     ("iceland", 65.0, -18.0),
     ("\u51b0\u5c9b", 65.0, -18.0),
@@ -564,20 +998,30 @@ def health():
 def list_trips():
     with connection() as db:
         trips = []
-        for row in db.execute("SELECT * FROM trips ORDER BY start_date DESC"):
-            trip = dict(row)
-            trip["accommodations"] = json.loads(trip["accommodations"])
-            nodes = list(
-                db.execute(
-                    """SELECT title, city, day, lat, lng, image_url, type, status
-                    FROM nodes WHERE trip_slug = ?
-                    ORDER BY CASE WHEN status = 'unscheduled' THEN 1 ELSE 0 END, day, time, title""",
-                    (trip["slug"],),
-                )
+        for row in db.execute(
+            "SELECT slug FROM trips WHERE deleted_at IS NULL ORDER BY start_date DESC"
+        ).fetchall():
+            trip = serialize_trip(db, row["slug"], include_route_segments=False)
+            if not trip:
+                continue
+            nodes = trip.pop("nodes", [])
+            trip.pop("edges", None)
+            trip.pop("lodgings", None)
+            trip.pop("stays", None)
+            trip.pop("routeSegments", None)
+            scheduled_nodes = [
+                node for node in nodes
+                if node["status"] != "unscheduled" and node["day"] > 0
+            ]
+            map_nodes = (
+                [node for node in scheduled_nodes if node["type"] != "transport"]
+                or [node for node in nodes if node["type"] != "transport"]
+                or nodes
             )
-            scheduled_nodes = [node for node in nodes if node["status"] != "unscheduled" and node["day"] > 0]
-            map_nodes = [node for node in scheduled_nodes if node["type"] != "transport"] or [node for node in nodes if node["type"] != "transport"] or nodes
-            cover_node = next((node for node in map_nodes if node["image_url"]), None)
+            cover_node = next(
+                (node for node in map_nodes if node.get("image_url")),
+                next((node for node in nodes if node.get("image_url")), None),
+            )
             known_center = known_trip_center(trip)
             if known_center:
                 center_lat, center_lng = known_center
@@ -593,8 +1037,8 @@ def list_trips():
                     "day_count": max((node["day"] for node in scheduled_nodes), default=0),
                     "center_lat": center_lat,
                     "center_lng": center_lng,
-                    "cover_image_url": cover_node["image_url"] if cover_node else trip["car_image_url"],
-                    "cities": list(dict.fromkeys(node["city"] for node in nodes if node["city"]))[:5],
+                    "cover_image_url": cover_node["image_url"] if cover_node else trip.get("car_image_url", ""),
+                    "cities": list(dict.fromkeys(node["city"] for node in nodes if node.get("city")))[:5],
                 }
             )
             trips.append(trip)
@@ -609,6 +1053,13 @@ def create_trip():
     end_date = str(payload.get("end_date", "")).strip()
     if not title or not start_date or not end_date:
         return jsonify({"error": "请填写旅行名称、开始日期和结束日期"}), 400
+    try:
+        start_value = parse_date_value(start_date)
+        end_value = parse_date_value(end_date)
+    except ValueError:
+        return jsonify({"error": "日期格式无效"}), 400
+    if end_value < start_value:
+        return jsonify({"error": "结束日期不能早于开始日期"}), 400
     slug_base = "".join(char.lower() if char.isalnum() else "-" for char in title).strip("-") or "trip"
     slug = f"{slug_base}-{uuid.uuid4().hex[:6]}"
     trip_region = str(payload.get("trip_region", "overseas")).strip()
@@ -616,26 +1067,57 @@ def create_trip():
         trip_region = "overseas"
     map_provider = "amap" if trip_region == "domestic" else "google"
     coord_system = "gcj02" if map_provider == "amap" else "wgs84"
+    timezone_name = "Asia/Shanghai" if trip_region == "domestic" else "Atlantic/Reykjavik"
+    travelers = max(1, int(payload.get("travelers", 1) or 1))
+    trip_id = slug
     with connection() as db:
+        ensure_default_owner(db)
         db.execute(
             """INSERT INTO trips
-            (slug, title, subtitle, start_date, end_date, travelers, origin, summary, car, car_image_url, trip_region, map_provider, coord_system, accommodations)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, '[]')""",
+            (id, slug, owner_id, title, subtitle, summary, origin, car, travelers,
+             start_date, end_date, timezone, trip_region, map_provider, coord_system,
+             status, visibility)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planning', 'private')""",
             (
+                trip_id,
                 slug,
+                DEFAULT_OWNER_ID,
                 title,
                 str(payload.get("subtitle", "")).strip() or "新的旅行计划",
-                start_date,
-                end_date,
-                max(1, int(payload.get("travelers", 1))),
-                str(payload.get("origin", "")).strip(),
                 str(payload.get("summary", "")).strip() or "这段旅行正在规划中。",
+                str(payload.get("origin", "")).strip(),
                 str(payload.get("car", "")).strip() or "待补充",
+                travelers,
+                start_value,
+                end_value,
+                timezone_name,
                 trip_region,
                 map_provider,
                 coord_system,
             ),
         )
+        db.execute(
+            """INSERT INTO trip_members (id, trip_id, user_id, name, role, sort_order)
+            VALUES (?, ?, ?, ?, 'owner', 0)""",
+            (
+                f"tm-{uuid.uuid4().hex[:12]}",
+                trip_id,
+                DEFAULT_OWNER_ID,
+                DEFAULT_OWNER_NAME,
+            ),
+        )
+        for index in range(travelers - 1):
+            db.execute(
+                """INSERT INTO trip_members (id, trip_id, name, role, state, avatar_color, sort_order)
+                VALUES (?, ?, ?, 'editor', 'active', ?, ?)""",
+                (
+                    f"tm-{uuid.uuid4().hex[:12]}",
+                    trip_id,
+                    f"成员{index + 2}",
+                    CHECKLIST_MEMBER_COLORS[(index + 1) % len(CHECKLIST_MEMBER_COLORS)],
+                    index + 1,
+                ),
+            )
         trip = serialize_trip(db, slug)
     return jsonify(trip), 201
 
@@ -723,11 +1205,13 @@ def cached_geocode(key, ttl, loader):
 
     with connection() as db:
         stored = db.execute(
-            "SELECT payload FROM geocode_cache WHERE cache_key = ? AND expires_at > ?",
-            (serialized_key, time.time()),
+            "SELECT payload FROM geocode_cache WHERE cache_key = ? AND expires_at > now()",
+            (serialized_key,),
         ).fetchone()
     if stored:
-        value = json.loads(stored["payload"])
+        value = stored["payload"]
+        if isinstance(value, str):
+            value = json.loads(value)
         GEOCODE_CACHE[key] = (time.monotonic(), value)
         return value
 
@@ -735,12 +1219,13 @@ def cached_geocode(key, ttl, loader):
     if len(GEOCODE_CACHE) >= 500:
         GEOCODE_CACHE.pop(next(iter(GEOCODE_CACHE)))
     GEOCODE_CACHE[key] = (time.monotonic(), value)
+    expires_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=ttl)
     with connection() as db:
         db.execute(
             """INSERT INTO geocode_cache (cache_key, payload, expires_at)
             VALUES (?, ?, ?)
             ON CONFLICT(cache_key) DO UPDATE SET payload=excluded.payload, expires_at=excluded.expires_at""",
-            (serialized_key, json.dumps(value, ensure_ascii=False), time.time() + ttl),
+            (serialized_key, Jsonb(value), expires_at),
         )
     return value
 
@@ -1060,6 +1545,10 @@ def node_anchor_point(node, anchor):
 
 
 def parse_minutes(value):
+    if isinstance(value, datetime.time):
+        return value.hour * 60 + value.minute
+    if isinstance(value, datetime.datetime):
+        return value.hour * 60 + value.minute
     try:
         hour, minute = str(value or "00:00").split(":", 1)
         return max(0, min(23 * 60 + 59, int(hour) * 60 + int(minute)))
@@ -1070,6 +1559,12 @@ def parse_minutes(value):
 def date_delta_days(start, end):
     if not start or not end:
         return None
+    if isinstance(start, datetime.datetime):
+        start = start.date()
+    if isinstance(end, datetime.datetime):
+        end = end.date()
+    if isinstance(start, datetime.date) and isinstance(end, datetime.date):
+        return (end - start).days
     try:
         start_year, start_month, start_day = [int(item) for item in str(start).split("-")]
         end_year, end_month, end_day = [int(item) for item in str(end).split("-")]
@@ -1087,16 +1582,20 @@ def event_entry_day(node):
 
 def event_exit_day(node):
     if node["type"] == "transport":
-        if node["arrival_date"]:
-            delta = date_delta_days(node["date"], node["arrival_date"])
+        arrival_date = node.get("arrival_date")
+        if arrival_date:
+            delta = date_delta_days(node.get("date") or node.get("start_date"), arrival_date)
             if delta is not None:
                 return max(int(node["day"] or 0), int(node["day"] or 0) + max(0, delta))
-        if node["arrival_time"] and parse_minutes(node["arrival_time"]) < parse_minutes(node["time"]):
+        arrival_time = node.get("arrival_time")
+        if arrival_time and parse_minutes(arrival_time) < parse_minutes(node.get("time") or node.get("start_time")):
             return int(node["day"] or 0) + 1
-    if node["end_day"] and int(node["end_day"]) >= int(node["day"] or 0):
-        return int(node["end_day"])
-    if node["end_date"]:
-        delta = date_delta_days(node["date"], node["end_date"])
+    end_day = node.get("end_day")
+    if end_day and int(end_day) >= int(node["day"] or 0):
+        return int(end_day)
+    end_date = node.get("end_date")
+    if end_date:
+        delta = date_delta_days(node.get("date") or node.get("start_date"), end_date)
         if delta is not None:
             return max(int(node["day"] or 0), int(node["day"] or 0) + max(0, delta))
     return int(node["day"] or 0)
@@ -1111,13 +1610,17 @@ def event_exit_anchor(node):
 
 
 def event_entry_absolute(node):
-    return (event_entry_day(node) - 1) * 24 * 60 + parse_minutes(node["time"])
+    return (event_entry_day(node) - 1) * 24 * 60 + parse_minutes(node.get("time") or node.get("start_time"))
 
 
 def event_exit_absolute(node):
     if node["type"] == "transport":
-        return (event_exit_day(node) - 1) * 24 * 60 + parse_minutes(node["arrival_time"] or node["end_time"] or node["time"])
-    return (event_exit_day(node) - 1) * 24 * 60 + parse_minutes(node["end_time"] or node["time"])
+        return (event_exit_day(node) - 1) * 24 * 60 + parse_minutes(
+            node.get("arrival_time") or node.get("end_time") or node.get("time") or node.get("start_time")
+        )
+    return (event_exit_day(node) - 1) * 24 * 60 + parse_minutes(
+        node.get("end_time") or node.get("time") or node.get("start_time")
+    )
 
 
 def default_connection_transport_type(source_point, target_point):
@@ -1276,11 +1779,14 @@ def route_payload(provider, origin_lat, origin_lng, destination_lat, destination
 
 def upsert_route_segment(db, slug, link_type, link_id, provider, travel_mode, origin_lat, origin_lng, destination_lat, destination_lng, duration_text=""):
     fingerprint = route_fingerprint(provider, travel_mode, origin_lat, origin_lng, destination_lat, destination_lng)
-    now = time.time()
+    trip_id = trip_id_for_slug(db, slug)
+    if not trip_id:
+        return None
+    now = datetime.datetime.now(datetime.timezone.utc)
     existing = db.execute(
         """SELECT * FROM route_segments
-        WHERE trip_slug = ? AND link_type = ? AND link_id = ?""",
-        (slug, link_type, link_id),
+        WHERE trip_id = ? AND link_type = ? AND link_id = ?""",
+        (trip_id, link_type, link_id),
     ).fetchone()
     if existing and existing["request_fingerprint"] == fingerprint and existing["expires_at"] > now and existing["status"] == "fresh":
         return dict(existing)
@@ -1289,13 +1795,21 @@ def upsert_route_segment(db, slug, link_type, link_id, provider, travel_mode, or
     except Exception as error:
         payload = fallback_route(origin_lat, origin_lng, destination_lat, destination_lng, travel_mode, str(error), duration_text)
     segment_id = existing["id"] if existing else f"route-{uuid.uuid4().hex[:12]}"
+    geometry = [
+        [float(point[1]), float(point[0])]
+        for point in (payload.get("geometry") or [])
+        if isinstance(point, (list, tuple)) and len(point) >= 2
+    ]
+    stored_status = {"failed": "error", "fallback": "stale"}.get(payload["status"], payload["status"])
+    if stored_status not in {"fresh", "stale", "error"}:
+        stored_status = "fresh"
     db.execute(
         """INSERT INTO route_segments
-        (id, trip_slug, link_type, link_id, provider, travel_mode, origin_lat, origin_lng, destination_lat, destination_lng,
-        request_fingerprint, geometry_format, geometry_json, coord_system, distance_meters, duration_seconds,
+        (id, trip_id, link_type, link_id, provider, travel_mode, origin_lat, origin_lng, destination_lat, destination_lng,
+        request_fingerprint, geometry, coord_system, distance_meters, duration_seconds,
         distance_text, duration_text, status, expires_at, error_message, requested_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(trip_slug, link_type, link_id) DO UPDATE SET
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(trip_id, link_type, link_id) DO UPDATE SET
         id=excluded.id,
         provider=excluded.provider,
         travel_mode=excluded.travel_mode,
@@ -1304,8 +1818,7 @@ def upsert_route_segment(db, slug, link_type, link_id, provider, travel_mode, or
         destination_lat=excluded.destination_lat,
         destination_lng=excluded.destination_lng,
         request_fingerprint=excluded.request_fingerprint,
-        geometry_format=excluded.geometry_format,
-        geometry_json=excluded.geometry_json,
+        geometry=excluded.geometry,
         coord_system=excluded.coord_system,
         distance_meters=excluded.distance_meters,
         duration_seconds=excluded.duration_seconds,
@@ -1317,7 +1830,7 @@ def upsert_route_segment(db, slug, link_type, link_id, provider, travel_mode, or
         requested_at=excluded.requested_at""",
         (
             segment_id,
-            slug,
+            trip_id,
             link_type,
             link_id,
             payload["provider"],
@@ -1327,30 +1840,32 @@ def upsert_route_segment(db, slug, link_type, link_id, provider, travel_mode, or
             destination_lat,
             destination_lng,
             fingerprint,
-            payload["geometry_format"],
-            json.dumps(payload["geometry"], ensure_ascii=False, separators=(",", ":")),
+            json.dumps(geometry, ensure_ascii=False, separators=(",", ":")),
             payload["coord_system"],
             payload["distance_meters"],
             payload["duration_seconds"],
             payload["distance_text"],
             payload["duration_text"],
-            payload["status"],
-            now + ROUTE_CACHE_TTL,
+            stored_status,
+            now + datetime.timedelta(seconds=ROUTE_CACHE_TTL),
             payload["error_message"],
             now,
         ),
     )
     return db.execute(
-        "SELECT * FROM route_segments WHERE trip_slug = ? AND link_type = ? AND link_id = ?",
-        (slug, link_type, link_id),
+        "SELECT * FROM route_segments WHERE trip_id = ? AND link_type = ? AND link_id = ?",
+        (trip_id, link_type, link_id),
     ).fetchone()
 
 
 def refresh_route_segments(db, slug):
-    trip = db.execute("SELECT map_provider FROM trips WHERE slug = ?", (slug,)).fetchone()
+    trip = trip_row(db, slug)
     provider = (trip["map_provider"] if trip else "google") or "google"
+    trip_id = trip["id"] if trip else None
+    if not trip_id:
+        return
     edges = db.execute(
-        """SELECT e.id, e.transport_type, e.duration, e.source_anchor, e.target_anchor,
+        """SELECT e.id, e.transport_type, e.source_anchor, e.target_anchor,
         source.lat AS source_lat, source.lng AS source_lng,
         source.departure_lat AS source_departure_lat, source.departure_lng AS source_departure_lng,
         source.arrival_lat AS source_arrival_lat, source.arrival_lng AS source_arrival_lng,
@@ -1358,10 +1873,10 @@ def refresh_route_segments(db, slug):
         target.departure_lat AS target_departure_lat, target.departure_lng AS target_departure_lng,
         target.arrival_lat AS target_arrival_lat, target.arrival_lng AS target_arrival_lng
         FROM edges e
-        JOIN nodes source ON source.id = e.source
-        JOIN nodes target ON target.id = e.target
-        WHERE e.trip_slug = ? AND e.display_status != 'hidden'""",
-        (slug,),
+        JOIN nodes source ON source.id = e.source_node_id
+        JOIN nodes target ON target.id = e.target_node_id
+        WHERE e.trip_id = ? AND e.deleted_at IS NULL AND e.display_status != 'hidden'""",
+        (trip_id,),
     ).fetchall()
     for edge in edges:
         source_lat, source_lng = edge_anchor_point(edge, "source", edge["source_anchor"])
@@ -1377,21 +1892,16 @@ def refresh_route_segments(db, slug):
             source_lng,
             target_lat,
             target_lng,
-            edge["duration"] or "",
+            "",
         )
-        if segment:
-            db.execute(
-                "UPDATE edges SET distance = ?, duration = ? WHERE id = ? AND trip_slug = ?",
-                (segment["distance_text"] or None, segment["duration_text"] or None, edge["id"], slug),
-            )
 
     transports = db.execute(
-        """SELECT id, transport_mode, departure_lat, departure_lng, arrival_lat, arrival_lng, duration
+        """SELECT id, transport_mode, departure_lat, departure_lng, arrival_lat, arrival_lng, duration_seconds
         FROM nodes
-        WHERE trip_slug = ? AND type = 'transport'
+        WHERE trip_id = ? AND type = 'transport' AND deleted_at IS NULL
         AND departure_lat IS NOT NULL AND departure_lng IS NOT NULL
         AND arrival_lat IS NOT NULL AND arrival_lng IS NOT NULL""",
-        (slug,),
+        (trip_id,),
     ).fetchall()
     for node in transports:
         upsert_route_segment(
@@ -1405,40 +1915,45 @@ def refresh_route_segments(db, slug):
             node["departure_lng"],
             node["arrival_lat"],
             node["arrival_lng"],
-            node["duration"] or "",
+            format_duration(node.get("duration_seconds")),
         )
 
     refresh_lodging_route_segments(db, slug, provider)
 
     db.execute(
         """DELETE FROM route_segments
-        WHERE trip_slug = ? AND link_type = 'edge'
-        AND link_id NOT IN (SELECT id FROM edges WHERE trip_slug = ?)""",
-        (slug, slug),
+        WHERE trip_id = ? AND link_type = 'edge'
+        AND link_id NOT IN (SELECT id FROM edges WHERE trip_id = ? AND deleted_at IS NULL)""",
+        (trip_id, trip_id),
     )
     db.execute(
         """DELETE FROM route_segments
-        WHERE trip_slug = ? AND link_type = 'edge'
-        AND link_id IN (SELECT id FROM edges WHERE trip_slug = ? AND display_status = 'hidden')""",
-        (slug, slug),
+        WHERE trip_id = ? AND link_type = 'edge'
+        AND link_id IN (SELECT id FROM edges WHERE trip_id = ? AND display_status = 'hidden')""",
+        (trip_id, trip_id),
     )
     db.execute(
         """DELETE FROM route_segments
-        WHERE trip_slug = ? AND link_type = 'transport_node'
-        AND link_id NOT IN (SELECT id FROM nodes WHERE trip_slug = ? AND type = 'transport')""",
-        (slug, slug),
+        WHERE trip_id = ? AND link_type = 'transport_node'
+        AND link_id NOT IN (SELECT id FROM nodes WHERE trip_id = ? AND type = 'transport' AND deleted_at IS NULL)""",
+        (trip_id, trip_id),
     )
 
 
 def refresh_lodging_route_segments(db, slug, provider):
+    trip_id = trip_id_for_slug(db, slug)
+    if not trip_id:
+        return
     nodes = list(db.execute(
-        """SELECT id, title, type, day, date, time, end_day, end_date, end_time,
+        """SELECT id, title, type, day, start_date AS date, start_time AS time,
+        end_date, end_time,
         lat, lng, transport_mode, departure_lat, departure_lng, arrival_lat, arrival_lng,
         arrival_time, arrival_date
-        FROM nodes
-        WHERE trip_slug = ?
-        AND status != 'unscheduled' AND day > 0 AND time != '' AND type != 'hotel'""",
-        (slug,),
+        FROM nodes_with_day
+        WHERE trip_id = ? AND deleted_at IS NULL
+        AND status != 'unscheduled' AND COALESCE(day, 0) > 0
+        AND start_time IS NOT NULL AND type != 'hotel'""",
+        (trip_id,),
     ))
     nodes.sort(key=lambda node: (event_entry_absolute(node), event_exit_absolute(node), node["title"]))
 
@@ -1457,12 +1972,13 @@ def refresh_lodging_route_segments(db, slug, provider):
                 last_by_day[exit_day] = node
 
     stays = db.execute(
-        """SELECT s.id AS stay_id, s.check_in_day, s.check_out_day,
+        """SELECT s.id AS stay_id, sw.check_in_day, sw.check_out_day,
         l.id AS lodging_id, l.lat AS lodging_lat, l.lng AS lodging_lng
         FROM stays s
-        JOIN lodgings l ON l.id = s.lodging_id AND l.trip_slug = s.trip_slug
-        WHERE s.trip_slug = ? AND s.status != 'cancelled'""",
-        (slug,),
+        JOIN stays_with_day sw ON sw.id = s.id
+        JOIN lodgings l ON l.id = s.lodging_id AND l.trip_id = s.trip_id
+        WHERE s.trip_id = ? AND s.status != 'cancelled' AND s.deleted_at IS NULL""",
+        (trip_id,),
     ).fetchall()
 
     generated_ids = []
@@ -1524,22 +2040,25 @@ def refresh_lodging_route_segments(db, slug, provider):
         placeholders = ",".join("?" for _ in generated_ids)
         db.execute(
             f"""DELETE FROM route_segments
-            WHERE trip_slug = ? AND link_type = 'lodging_connection'
+            WHERE trip_id = ? AND link_type = 'lodging_connection'
             AND link_id NOT IN ({placeholders})""",
-            (slug, *generated_ids),
+            (trip_id, *generated_ids),
         )
     else:
         db.execute(
-            "DELETE FROM route_segments WHERE trip_slug = ? AND link_type = 'lodging_connection'",
-            (slug,),
+            "DELETE FROM route_segments WHERE trip_id = ? AND link_type = 'lodging_connection'",
+            (trip_id,),
         )
 
 
 def refresh_edge_route(db, slug, edge_id):
-    trip = db.execute("SELECT map_provider FROM trips WHERE slug = ?", (slug,)).fetchone()
+    trip = trip_row(db, slug)
     provider = (trip["map_provider"] if trip else "google") or "google"
+    trip_id = trip["id"] if trip else None
+    if not trip_id:
+        return None
     edge = db.execute(
-        """SELECT e.id, e.transport_type, e.duration, e.display_status, e.source_anchor, e.target_anchor,
+        """SELECT e.id, e.transport_type, e.display_status, e.source_anchor, e.target_anchor,
         source.lat AS source_lat, source.lng AS source_lng,
         source.departure_lat AS source_departure_lat, source.departure_lng AS source_departure_lng,
         source.arrival_lat AS source_arrival_lat, source.arrival_lng AS source_arrival_lng,
@@ -1547,21 +2066,17 @@ def refresh_edge_route(db, slug, edge_id):
         target.departure_lat AS target_departure_lat, target.departure_lng AS target_departure_lng,
         target.arrival_lat AS target_arrival_lat, target.arrival_lng AS target_arrival_lng
         FROM edges e
-        JOIN nodes source ON source.id = e.source
-        JOIN nodes target ON target.id = e.target
-        WHERE e.trip_slug = ? AND e.id = ?""",
-        (slug, edge_id),
+        JOIN nodes source ON source.id = e.source_node_id
+        JOIN nodes target ON target.id = e.target_node_id
+        WHERE e.trip_id = ? AND e.id = ?""",
+        (trip_id, edge_id),
     ).fetchone()
     if not edge:
         return None
     if edge["display_status"] == "hidden":
         db.execute(
-            "DELETE FROM route_segments WHERE trip_slug = ? AND link_type = 'edge' AND link_id = ?",
-            (slug, edge_id),
-        )
-        db.execute(
-            "UPDATE edges SET distance = NULL, duration = NULL WHERE id = ? AND trip_slug = ?",
-            (edge_id, slug),
+            "DELETE FROM route_segments WHERE trip_id = ? AND link_type = 'edge' AND link_id = ?",
+            (trip_id, edge_id),
         )
         return None
     source_lat, source_lng = edge_anchor_point(edge, "source", edge["source_anchor"])
@@ -1577,27 +2092,25 @@ def refresh_edge_route(db, slug, edge_id):
         source_lng,
         target_lat,
         target_lng,
-        edge["duration"] or "",
+        "",
     )
-    if segment:
-        db.execute(
-            "UPDATE edges SET distance = ?, duration = ? WHERE id = ? AND trip_slug = ?",
-            (segment["distance_text"] or None, segment["duration_text"] or None, edge_id, slug),
-        )
     return segment
 
 
 def invalidate_node_routes(db, slug, node_id):
+    trip_id = trip_id_for_slug(db, slug)
+    if not trip_id:
+        return
     db.execute(
         """DELETE FROM route_segments
-        WHERE trip_slug = ? AND (
+        WHERE trip_id = ? AND (
             (link_type = 'transport_node' AND link_id = ?)
             OR (link_type = 'edge' AND link_id IN (
-                SELECT id FROM edges WHERE trip_slug = ? AND (source = ? OR target = ?)
+                SELECT id FROM edges WHERE trip_id = ? AND (source_node_id = ? OR target_node_id = ?)
             ))
             OR link_type = 'lodging_connection'
         )""",
-        (slug, node_id, slug, node_id, node_id),
+        (trip_id, node_id, trip_id, node_id, node_id),
     )
 
 
@@ -1840,16 +2353,18 @@ def local_upload_filename(url):
 
 
 def local_upload_referenced(db, url):
-    for row in db.execute("SELECT image_url, image_urls FROM nodes"):
-        if url in image_urls_from_source(row):
-            return True
-    for row in db.execute("SELECT image_url, image_urls FROM lodgings"):
-        if url in image_urls_from_source(row):
-            return True
-    for row in db.execute("SELECT avatar_url FROM checklist_members"):
-        if url == str(row["avatar_url"] or "").strip():
-            return True
-    return False
+    filename = url.removeprefix("/uploads/") if url.startswith("/uploads/") else url
+    row = db.execute(
+        """SELECT 1 FROM attachments
+        WHERE deleted_at IS NULL
+        AND (
+            storage_key = ? OR storage_key = ?
+            OR storage_key LIKE ? OR storage_key LIKE ?
+        )
+        LIMIT 1""",
+        (url, filename, f"{url}#%", f"{filename}#%"),
+    ).fetchone()
+    return bool(row)
 
 
 def delete_local_upload(url):
@@ -1951,62 +2466,163 @@ def uploaded_image(filename):
     return send_from_directory(UPLOAD_DIR, filename)
 
 
+MAP_PROVIDER_IDS = {"amap", "apple", "baidu", "google", "manual", "tencent", "osm", "photon"}
+TRANSPORT_MODES = {"flight", "high_speed_rail", "train", "car", "bus", "subway", "ferry", "other"}
+
+
+def normalize_provider(value, default="manual"):
+    provider = str(value or "").strip().lower()
+    return provider if provider in MAP_PROVIDER_IDS else default
+
+
+def normalize_transport_mode(value):
+    mode = str(value or "").strip().lower()
+    if not mode:
+        return None
+    return mode if mode in TRANSPORT_MODES else "other"
+
+
+def parse_duration_seconds(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return max(0, int(value)) or None
+    text = str(value).strip()
+    if not text:
+        return None
+    match = re.fullmatch(r"(\d+):(\d{2})(?::(\d{2}))?", text)
+    if match:
+        hours = int(match.group(1))
+        minutes = int(match.group(2))
+        seconds = int(match.group(3) or 0)
+        return hours * 3600 + minutes * 60 + seconds or None
+    days = re.search(r"(\d+(?:\.\d+)?)\s*(?:天|d|D)", text)
+    hours = re.search(r"(\d+(?:\.\d+)?)\s*(?:小时|时|h|H)", text)
+    minutes = re.search(r"(\d+(?:\.\d+)?)\s*(?:分钟|分|m|M)", text)
+    seconds = re.search(r"(\d+(?:\.\d+)?)\s*(?:秒|s|S)", text)
+    if not any((days, hours, minutes, seconds)):
+        return None
+    total = 0.0
+    if days:
+        total += float(days.group(1)) * 86400
+    if hours:
+        total += float(hours.group(1)) * 3600
+    if minutes:
+        total += float(minutes.group(1)) * 60
+    if seconds:
+        total += float(seconds.group(1))
+    return int(total) or None
+
+
+def duration_between(start_date, start_time, end_date, end_time):
+    if not all((start_date, start_time, end_date, end_time)):
+        return None
+    try:
+        start = datetime.datetime.fromisoformat(f"{date_text(start_date)}T{human_time(start_time)}")
+        end = datetime.datetime.fromisoformat(f"{date_text(end_date)}T{human_time(end_time)}")
+    except ValueError:
+        return None
+    seconds = int((end - start).total_seconds())
+    return seconds if seconds > 0 else None
+
+
 def node_payload(payload, existing=None):
     source = {**(dict(existing) if existing else {}), **payload}
     required = ("title", "type", "lat", "lng", "status")
     if any(source.get(key) in (None, "") for key in required):
         raise ValueError("Missing required node fields")
-    raw_node_type = str(source["type"]).strip()
+    raw_node_type = str(source.get("type") or "").strip()
     node_type = normalize_node_type(raw_node_type)
-    activity_subtype = "" if node_type == "transport" else normalize_activity_subtype(raw_node_type, source.get("activity_subtype"))
+    is_hotel_node = raw_node_type == "hotel" or (
+        not raw_node_type and is_hotel_like(source.get("title"))
+    )
+    activity_subtype = (
+        None
+        if node_type == "transport"
+        else "other" if is_hotel_node else normalize_activity_subtype(raw_node_type, source.get("activity_subtype"))
+    )
     status = str(source["status"]).strip()
     is_unscheduled_point = node_type != "transport" and status == "unscheduled"
     if node_type == "transport" and status == "unscheduled":
         status = "planned"
-    if not is_unscheduled_point and any(source.get(key) in (None, "") for key in ("time", "day", "date")):
-        raise ValueError("Missing required schedule fields")
-    image_urls = image_urls_from_source(source)
+    if status not in {"planned", "ongoing", "completed", "unscheduled", "cancelled"}:
+        raise ValueError("Unsupported node status")
 
-    return {
+    raw_date = source.get("date") if source.get("date") not in (None, "") else source.get("start_date")
+    raw_time = source.get("time") if source.get("time") not in (None, "") else source.get("start_time")
+    raw_end_date = source.get("end_date") if source.get("end_date") not in (None, "") else source.get("arrival_date")
+    raw_end_time = source.get("end_time") if source.get("end_time") not in (None, "") else source.get("arrival_time")
+    if raw_end_date in (None, ""):
+        raw_end_date = raw_date
+    if raw_end_time in (None, ""):
+        raw_end_time = raw_time
+    if not is_unscheduled_point and (raw_date in (None, "") or raw_time in (None, "")):
+        raise ValueError("Missing required schedule fields")
+
+    start_date = None if is_unscheduled_point else parse_date_value(raw_date)
+    start_time = None if is_unscheduled_point else parse_time_value(raw_time)
+    end_date = None if is_unscheduled_point else parse_date_value(raw_end_date)
+    end_time = None if is_unscheduled_point else parse_time_value(raw_end_time)
+    if not is_unscheduled_point and (start_date is None or start_time is None or end_date is None or end_time is None):
+        raise ValueError("Invalid node schedule")
+
+    duration_seconds = parse_duration_seconds(source.get("duration"))
+    if duration_seconds is None:
+        duration_seconds = parse_duration_seconds(source.get("duration_seconds"))
+    if duration_seconds is None:
+        duration_seconds = duration_between(start_date, start_time, end_date, end_time)
+
+    lat = float(source["lat"])
+    lng = float(source["lng"])
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        raise ValueError("Invalid node coordinates")
+    coord_system = str(source.get("coord_system", "wgs84")).strip().lower() or "wgs84"
+    if coord_system not in {"wgs84", "gcj02", "bd09"}:
+        coord_system = "wgs84"
+    image_source = (
+        payload
+        if existing is not None and any(key in payload for key in ("image_url", "image_urls"))
+        else source
+    )
+    image_urls = image_urls_from_source(image_source)
+
+    fields = {
         "title": str(source["title"]).strip(),
         "description": str(source.get("description", "")).strip(),
         "type": node_type,
         "activity_subtype": activity_subtype,
-        "time": "" if is_unscheduled_point else str(source["time"]).strip(),
-        "day": 0 if is_unscheduled_point else int(source["day"]),
-        "date": "" if is_unscheduled_point else str(source["date"]).strip(),
-        "end_time": "" if is_unscheduled_point else str(source.get("end_time") or source.get("arrival_time") or source["time"]).strip(),
-        "end_day": 0 if is_unscheduled_point else int(source.get("end_day") or source["day"]),
-        "end_date": "" if is_unscheduled_point else str(source.get("end_date") or source.get("arrival_date") or source["date"]).strip(),
-        "timezone": str(source.get("timezone", "")).strip(),
+        "start_date": start_date,
+        "start_time": start_time,
+        "end_date": end_date,
+        "end_time": end_time,
+        "timezone": str(source.get("timezone", "")).strip() or None,
         "city": str(source.get("city", "")).strip(),
         "address": str(source.get("address", "")).strip(),
-        "lat": float(source["lat"]),
-        "lng": float(source["lng"]),
+        "lat": lat,
+        "lng": lng,
         "status": status,
-        "image_url": image_urls[0] if image_urls else "",
-        "image_urls": json.dumps(image_urls, ensure_ascii=False),
-        "transport_mode": str(source.get("transport_mode", "")).strip(),
+        "transport_mode": normalize_transport_mode(source.get("transport_mode")),
         "departure_place": str(source.get("departure_place", "")).strip(),
         "arrival_place": str(source.get("arrival_place", "")).strip(),
-        "departure_timezone": str(source.get("departure_timezone", "")).strip(),
-        "arrival_timezone": str(source.get("arrival_timezone", "")).strip(),
-        "arrival_time": str(source.get("arrival_time", "")).strip(),
-        "arrival_date": str(source.get("arrival_date", "")).strip(),
+        "departure_timezone": str(source.get("departure_timezone", "")).strip() or None,
+        "arrival_timezone": str(source.get("arrival_timezone", "")).strip() or None,
+        "arrival_time": parse_time_value(source.get("arrival_time")),
+        "arrival_date": parse_date_value(source.get("arrival_date")),
         "service_number": str(source.get("service_number", "")).strip(),
-        "duration": str(source.get("duration", "")).strip(),
+        "duration_seconds": duration_seconds,
         "departure_lat": float(source["departure_lat"]) if source.get("departure_lat") not in (None, "") else None,
         "departure_lng": float(source["departure_lng"]) if source.get("departure_lng") not in (None, "") else None,
         "arrival_lat": float(source["arrival_lat"]) if source.get("arrival_lat") not in (None, "") else None,
         "arrival_lng": float(source["arrival_lng"]) if source.get("arrival_lng") not in (None, "") else None,
-        "place_provider": str(source.get("place_provider", "manual")).strip() or "manual",
+        "place_provider": normalize_provider(source.get("place_provider")),
         "provider_place_id": str(source.get("provider_place_id", "")).strip(),
-        "coord_system": str(source.get("coord_system", "wgs84")).strip() or "wgs84",
-        "departure_place_provider": str(source.get("departure_place_provider", source.get("place_provider", "manual"))).strip() or "manual",
+        "coord_system": coord_system,
+        "departure_provider": normalize_provider(source.get("departure_place_provider") or source.get("departure_provider")),
         "departure_provider_place_id": str(source.get("departure_provider_place_id", "")).strip(),
-        "arrival_place_provider": str(source.get("arrival_place_provider", source.get("place_provider", "manual"))).strip() or "manual",
+        "arrival_provider": normalize_provider(source.get("arrival_place_provider") or source.get("arrival_provider")),
         "arrival_provider_place_id": str(source.get("arrival_provider_place_id", "")).strip(),
     }
+    return fields, image_urls
 
 
 def lodging_payload(payload, existing=None):
@@ -2015,26 +2631,32 @@ def lodging_payload(payload, existing=None):
         raise ValueError("Missing lodging name")
     if source.get("lat") in (None, "") or source.get("lng") in (None, ""):
         raise ValueError("Missing lodging coordinates")
-    image_urls = image_urls_from_source({
-        "image_url": source.get("image_url", ""),
-        "image_urls": source.get("image_urls", []),
-    })
-    return {
+    image_source = (
+        payload
+        if existing is not None and any(key in payload for key in ("image_url", "image_urls"))
+        else source
+    )
+    image_urls = image_urls_from_source(image_source)
+    lat = float(source["lat"])
+    lng = float(source["lng"])
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        raise ValueError("Invalid lodging coordinates")
+    coord_system = str(source.get("coord_system", "wgs84")).strip().lower() or "wgs84"
+    if coord_system not in {"wgs84", "gcj02", "bd09"}:
+        coord_system = "wgs84"
+    fields = {
         "name": str(source.get("name", "")).strip(),
         "address": str(source.get("address", "")).strip(),
         "city": str(source.get("city", "")).strip(),
-        "lat": float(source["lat"]),
-        "lng": float(source["lng"]),
-        "timezone": str(source.get("timezone", "")).strip(),
-        "image_url": image_urls[0] if image_urls else "",
-        "image_urls": json.dumps(image_urls, ensure_ascii=False),
-        "booking_site": str(source.get("booking_site", "")).strip(),
-        "reservation_no": str(source.get("reservation_no", "")).strip(),
+        "lat": lat,
+        "lng": lng,
+        "timezone": str(source.get("timezone", "")).strip() or None,
         "notes": str(source.get("notes", "")).strip(),
-        "place_provider": str(source.get("place_provider", "manual")).strip() or "manual",
+        "place_provider": normalize_provider(source.get("place_provider")),
         "provider_place_id": str(source.get("provider_place_id", "")).strip(),
-        "coord_system": str(source.get("coord_system", "wgs84")).strip() or "wgs84",
+        "coord_system": coord_system,
     }
+    return fields, image_urls
 
 
 def validate_iso_date(value):
@@ -2050,60 +2672,69 @@ def stay_payload(db, slug, payload, existing=None):
     lodging_id = str(source.get("lodging_id", "")).strip()
     if not lodging_id:
         raise ValueError("Missing lodging")
-    if not db.execute("SELECT 1 FROM lodgings WHERE id = ? AND trip_slug = ?", (lodging_id, slug)).fetchone():
+    trip = trip_row(db, slug)
+    if not trip:
+        raise ValueError("Trip not found")
+    if not db.execute(
+        "SELECT 1 FROM lodgings WHERE id = ? AND trip_id = ? AND deleted_at IS NULL",
+        (lodging_id, trip["id"]),
+    ).fetchone():
         raise ValueError("Lodging not found")
-
-    trip = db.execute("SELECT start_date FROM trips WHERE slug = ?", (slug,)).fetchone()
-    check_in_date = validate_iso_date(source.get("check_in_date"))
-    check_out_date = validate_iso_date(source.get("check_out_date"))
-    check_in_time = str(source.get("check_in_time", "")).strip()
-    check_out_time = str(source.get("check_out_time", "")).strip()
-    if not re.match(r"^\d{1,2}:\d{2}$", check_in_time) or not re.match(r"^\d{1,2}:\d{2}$", check_out_time):
+    check_in_date = parse_date_value(source.get("check_in_date"))
+    check_out_date = parse_date_value(source.get("check_out_date"))
+    check_in_time = parse_time_value(source.get("check_in_time"))
+    check_out_time = parse_time_value(source.get("check_out_time"))
+    if not check_in_date or not check_out_date:
+        raise ValueError("Invalid stay date")
+    if not check_in_time or not check_out_time:
         raise ValueError("Invalid stay time")
-    try:
-        start_at = datetime.datetime.fromisoformat(f"{check_in_date}T{check_in_time}")
-        end_at = datetime.datetime.fromisoformat(f"{check_out_date}T{check_out_time}")
-    except ValueError:
-        raise ValueError("Invalid stay date time")
-    if end_at <= start_at:
+    if check_out_date < check_in_date or (
+        check_out_date == check_in_date and check_out_time <= check_in_time
+    ):
         raise ValueError("Check-out must be after check-in")
     status = str(source.get("status", "planned")).strip() or "planned"
-    if status not in {"planned", "cancelled"}:
+    if status not in {"planned", "checked_in", "checked_out", "cancelled"}:
         status = "planned"
-    return {
+    guests = int(source.get("guests") or 0)
+    fields = {
         "lodging_id": lodging_id,
-        "check_in_day": int(source.get("check_in_day") or trip_day_for_date(trip["start_date"], check_in_date)),
         "check_in_date": check_in_date,
         "check_in_time": check_in_time,
-        "check_out_day": int(source.get("check_out_day") or trip_day_for_date(trip["start_date"], check_out_date)),
         "check_out_date": check_out_date,
         "check_out_time": check_out_time,
-        "guests": int(source.get("guests") or 0),
+        "timezone": str(source.get("timezone", "")).strip() or None,
+        "guests": guests if guests > 0 else None,
         "room_type": str(source.get("room_type", "")).strip(),
-        "price": str(source.get("price", "")).strip(),
+        "booking_site": str(source.get("booking_site", "")).strip(),
+        "reservation_no": str(source.get("reservation_no", "")).strip(),
         "status": status,
         "notes": str(source.get("notes", "")).strip(),
     }
+    return fields
 
 
 def stay_datetime(date, time_value):
-    return datetime.datetime.fromisoformat(f"{date}T{time_value}")
+    if isinstance(time_value, str):
+        time_value = parse_time_value(time_value)
+    return datetime.datetime.combine(date, time_value)
 
 
 def find_overlapping_stay(db, slug, item, exclude_stay_id=None):
     if item["status"] == "cancelled":
+        return None
+    trip_id = trip_id_for_slug(db, slug)
+    if not trip_id:
         return None
     start_at = stay_datetime(item["check_in_date"], item["check_in_time"])
     end_at = stay_datetime(item["check_out_date"], item["check_out_time"])
     rows = db.execute(
         """SELECT id, check_in_date, check_in_time, check_out_date, check_out_time
         FROM stays
-        WHERE trip_slug = ? AND lodging_id = ? AND status != 'cancelled'""",
-        (slug, item["lodging_id"]),
+        WHERE trip_id = ? AND lodging_id = ? AND status != 'cancelled'
+        AND deleted_at IS NULL AND id != ?""",
+        (trip_id, item["lodging_id"], exclude_stay_id or ""),
     ).fetchall()
     for row in rows:
-        if exclude_stay_id and row["id"] == exclude_stay_id:
-            continue
         existing_start = stay_datetime(row["check_in_date"], row["check_in_time"])
         existing_end = stay_datetime(row["check_out_date"], row["check_out_time"])
         if start_at < existing_end and end_at > existing_start:
@@ -2125,8 +2756,8 @@ def edge_payload(payload, existing):
     return {
         "transport_type": transport_type,
         "route_preference": route_preference,
-        "is_manual": 1 if source.get("isManual", source.get("is_manual", True)) else 0,
-        "is_locked": 1 if source.get("isLocked", source.get("is_locked", True)) else 0,
+        "is_manual": bool(source.get("isManual", source.get("is_manual", True))),
+        "is_locked": bool(source.get("isLocked", source.get("is_locked", True))),
         "display_status": display_status,
     }
 
@@ -2145,22 +2776,22 @@ CHECKLIST_MEMBER_COLORS = (
 
 
 def ensure_default_checklist_members(db, slug):
-    if db.execute(
-        "SELECT 1 FROM checklist_members WHERE trip_slug = ? LIMIT 1", (slug,)
-    ).fetchone():
-        return
-    trip = db.execute("SELECT travelers FROM trips WHERE slug = ?", (slug,)).fetchone()
+    trip = trip_row(db, slug)
     if not trip:
+        return
+    if db.execute(
+        "SELECT 1 FROM trip_members WHERE trip_id = ? LIMIT 1", (trip["id"],)
+    ).fetchone():
         return
     count = min(max(int(trip["travelers"] or 1), 1), 12)
     db.executemany(
-        """INSERT INTO checklist_members
-        (id, trip_slug, name, avatar_color, sort_order)
-        VALUES (:id, :trip_slug, :name, :avatar_color, :sort_order)""",
+        """INSERT INTO trip_members
+        (id, trip_id, name, avatar_color, role, state, sort_order)
+        VALUES (:id, :trip_id, :name, :avatar_color, 'editor', 'active', :sort_order)""",
         [
             {
                 "id": f"member-{uuid.uuid4().hex[:12]}",
-                "trip_slug": slug,
+                "trip_id": trip["id"],
                 "name": f"\u6210\u5458{index + 1}",
                 "avatar_color": CHECKLIST_MEMBER_COLORS[index % len(CHECKLIST_MEMBER_COLORS)],
                 "sort_order": index,
@@ -2187,10 +2818,14 @@ def checklist_member_payload(payload, existing=None):
     color = str(source.get("avatar_color") or "#4f46e5").strip()
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
         color = "#4f46e5"
+    role = str(source.get("role") or "editor").strip()
+    if role not in {"owner", "editor", "viewer"}:
+        role = "editor"
     return {
         "name": name,
         "avatar_url": avatar_url,
         "avatar_color": color,
+        "role": role,
         "sort_order": int(source.get("sort_order") or 0),
     }
 
@@ -2205,7 +2840,7 @@ def checklist_item_payload(db, slug, payload, existing=None):
     category = str(source.get("category") or "other").strip()
     if category not in CHECKLIST_CATEGORIES:
         raise ValueError("\u786e\u8ba4\u4e8b\u9879\u5206\u7c7b\u65e0\u6548")
-    due_date = str(source.get("due_date", "")).strip()
+    due_date = str(source.get("due_date") or "").strip()
     if due_date:
         datetime.date.fromisoformat(due_date)
     link_url = str(source.get("link_url", "")).strip()
@@ -2217,39 +2852,47 @@ def checklist_item_payload(db, slug, payload, existing=None):
     member_ids = list(dict.fromkeys(str(value).strip() for value in member_ids if str(value).strip()))
     if not member_ids:
         raise ValueError("\u8bf7\u81f3\u5c11\u9009\u62e9\u4e00\u540d\u9700\u8981\u786e\u8ba4\u7684\u6210\u5458")
+    trip_id = trip_id_for_slug(db, slug)
     rows = db.execute(
-        "SELECT id FROM checklist_members WHERE trip_slug = ?", (slug,)
-    ).fetchall()
+        "SELECT id FROM trip_members WHERE trip_id = ?", (trip_id,)
+    ).fetchall() if trip_id else []
     valid_ids = {row["id"] for row in rows}
     if any(member_id not in valid_ids for member_id in member_ids):
         raise ValueError("\u6240\u9009\u6210\u5458\u4e0d\u5c5e\u4e8e\u5f53\u524d\u65c5\u884c")
+    created_by = str(source.get("created_by_member_id") or "").strip()
+    if created_by not in valid_ids:
+        created_by = None
     return {
         "title": title,
         "category": category,
         "notes": str(source.get("notes", "")).strip(),
         "link_url": link_url,
-        "due_date": due_date,
+        "due_date": due_date or None,
         "sort_order": int(source.get("sort_order") or 0),
+        "created_by_member_id": created_by,
         "member_ids": member_ids,
     }
 
 
 def serialize_checklist(db, slug):
+    trip_id = trip_id_for_slug(db, slug)
+    if not trip_id:
+        return {"members": [], "items": []}
     members = [
         dict(row)
         for row in db.execute(
-            """SELECT id, name, avatar_url, avatar_color, sort_order
-            FROM checklist_members WHERE trip_slug = ? ORDER BY sort_order, created_at, id""",
-            (slug,),
+            """SELECT id, name, avatar_url, avatar_color, role, state, sort_order
+            FROM trip_members WHERE trip_id = ? ORDER BY sort_order, created_at, id""",
+            (trip_id,),
         )
     ]
     assignments = {}
     for row in db.execute(
-        """SELECT cim.item_id, cim.member_id, cim.confirmed_at
-        FROM checklist_item_members cim
-        JOIN checklist_items ci ON ci.id = cim.item_id
-        WHERE ci.trip_slug = ?""",
-        (slug,),
+        """SELECT ca.item_id, ca.member_id, ca.confirmed_at
+        FROM checklist_assignments ca
+        JOIN checklist_items ci ON ci.id = ca.item_id
+        WHERE ci.trip_id = ? AND ci.deleted_at IS NULL""",
+        (trip_id,),
     ):
         assignments.setdefault(row["item_id"], []).append(
             {
@@ -2259,12 +2902,13 @@ def serialize_checklist(db, slug):
         )
     items = []
     for row in db.execute(
-        """SELECT id, title, category, notes, link_url, due_date, sort_order
-        FROM checklist_items WHERE trip_slug = ?
+        """SELECT id, title, category, notes, link_url, due_date, sort_order, created_by_member_id
+        FROM checklist_items WHERE trip_id = ? AND deleted_at IS NULL
         ORDER BY category, sort_order, created_at, id""",
-        (slug,),
+        (trip_id,),
     ):
         item = dict(row)
+        item["due_date"] = item["due_date"].isoformat() if item["due_date"] else ""
         item["members"] = assignments.get(item["id"], [])
         items.append(item)
     return {"members": members, "items": items}
@@ -2273,7 +2917,7 @@ def serialize_checklist(db, slug):
 @app.get("/api/trips/<slug>/checklist")
 def get_checklist(slug):
     with connection() as db:
-        if not db.execute("SELECT 1 FROM trips WHERE slug = ?", (slug,)).fetchone():
+        if not trip_row(db, slug):
             return jsonify({"error": "Trip not found"}), 404
         ensure_default_checklist_members(db, slug)
         result = serialize_checklist(db, slug)
@@ -2289,18 +2933,19 @@ def create_checklist_member(slug):
         return jsonify({"error": str(error)}), 400
     member_id = f"member-{uuid.uuid4().hex[:12]}"
     with connection() as db:
-        if not db.execute("SELECT 1 FROM trips WHERE slug = ?", (slug,)).fetchone():
+        trip = trip_row(db, slug)
+        if not trip:
             return jsonify({"error": "Trip not found"}), 404
         next_order = db.execute(
-            "SELECT COALESCE(MAX(sort_order), -1) + 1 AS value FROM checklist_members WHERE trip_slug = ?",
-            (slug,),
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 AS value FROM trip_members WHERE trip_id = ?",
+            (trip["id"],),
         ).fetchone()["value"]
         item["sort_order"] = next_order
         db.execute(
-            """INSERT INTO checklist_members
-            (id, trip_slug, name, avatar_url, avatar_color, sort_order)
-            VALUES (?, ?, ?, ?, ?, ?)""",
-            (member_id, slug, *item.values()),
+            """INSERT INTO trip_members
+            (id, trip_id, name, avatar_url, avatar_color, role, state, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?, 'active', ?)""",
+            (member_id, trip["id"], item["name"], item["avatar_url"], item["avatar_color"], item["role"], item["sort_order"]),
         )
     return jsonify({"id": member_id, **item}), 201
 
@@ -2310,9 +2955,12 @@ def update_checklist_member(slug, member_id):
     payload = request.get_json(force=True)
     removed_avatar = ""
     with connection() as db:
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Member not found"}), 404
         existing = db.execute(
-            "SELECT * FROM checklist_members WHERE id = ? AND trip_slug = ?",
-            (member_id, slug),
+            "SELECT * FROM trip_members WHERE id = ? AND trip_id = ?",
+            (member_id, trip["id"]),
         ).fetchone()
         if not existing:
             return jsonify({"error": "Member not found"}), 404
@@ -2323,9 +2971,9 @@ def update_checklist_member(slug, member_id):
         if existing["avatar_url"] != item["avatar_url"]:
             removed_avatar = existing["avatar_url"]
         db.execute(
-            """UPDATE checklist_members SET name=?, avatar_url=?, avatar_color=?, sort_order=?
-            WHERE id=? AND trip_slug=?""",
-            (*item.values(), member_id, slug),
+            """UPDATE trip_members SET name=?, avatar_url=?, avatar_color=?, role=?, sort_order=?
+            WHERE id=? AND trip_id=?""",
+            (item["name"], item["avatar_url"], item["avatar_color"], item["role"], item["sort_order"], member_id, trip["id"]),
         )
     if removed_avatar:
         delete_unreferenced_uploads([removed_avatar])
@@ -2336,16 +2984,23 @@ def update_checklist_member(slug, member_id):
 def delete_checklist_member(slug, member_id):
     removed_avatar = ""
     with connection() as db:
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Member not found"}), 404
         existing = db.execute(
-            "SELECT avatar_url FROM checklist_members WHERE id = ? AND trip_slug = ?",
-            (member_id, slug),
+            "SELECT avatar_url FROM trip_members WHERE id = ? AND trip_id = ?",
+            (member_id, trip["id"]),
         ).fetchone()
         if not existing:
             return jsonify({"error": "Member not found"}), 404
         removed_avatar = existing["avatar_url"]
         db.execute(
-            "DELETE FROM checklist_members WHERE id = ? AND trip_slug = ?",
-            (member_id, slug),
+            "DELETE FROM checklist_assignments WHERE member_id = ?",
+            (member_id,),
+        )
+        db.execute(
+            "DELETE FROM trip_members WHERE id = ? AND trip_id = ?",
+            (member_id, trip["id"]),
         )
     if removed_avatar:
         delete_unreferenced_uploads([removed_avatar])
@@ -2357,25 +3012,28 @@ def create_checklist_item(slug):
     payload = request.get_json(force=True)
     item_id = f"check-{uuid.uuid4().hex[:12]}"
     with connection() as db:
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Trip not found"}), 404
         try:
             item = checklist_item_payload(db, slug, payload)
         except (ValueError, TypeError) as error:
             return jsonify({"error": str(error)}), 400
         next_order = db.execute(
-            "SELECT COALESCE(MAX(sort_order), -1) + 1 AS value FROM checklist_items WHERE trip_slug = ?",
-            (slug,),
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 AS value FROM checklist_items WHERE trip_id = ? AND deleted_at IS NULL",
+            (trip["id"],),
         ).fetchone()["value"]
         member_ids = item.pop("member_ids")
         item["sort_order"] = next_order
         db.execute(
             """INSERT INTO checklist_items
-            (id, trip_slug, title, category, notes, link_url, due_date, sort_order)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (item_id, slug, *item.values()),
+            (id, trip_id, title, category, notes, link_url, due_date, sort_order, created_by_member_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (item_id, trip["id"], item["title"], item["category"], item["notes"], item["link_url"], item["due_date"], item["sort_order"], item["created_by_member_id"]),
         )
         db.executemany(
-            """INSERT INTO checklist_item_members (item_id, member_id)
-            VALUES (:item_id, :member_id)""",
+            """INSERT INTO checklist_assignments (item_id, member_id)
+            VALUES (:item_id, :member_id) ON CONFLICT DO NOTHING""",
             [{"item_id": item_id, "member_id": value} for value in member_ids],
         )
         result = serialize_checklist(db, slug)
@@ -2386,9 +3044,12 @@ def create_checklist_item(slug):
 def update_checklist_item(slug, item_id):
     payload = request.get_json(force=True)
     with connection() as db:
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Checklist item not found"}), 404
         existing = db.execute(
-            "SELECT * FROM checklist_items WHERE id = ? AND trip_slug = ?",
-            (item_id, slug),
+            "SELECT * FROM checklist_items WHERE id = ? AND trip_id = ? AND deleted_at IS NULL",
+            (item_id, trip["id"]),
         ).fetchone()
         if not existing:
             return jsonify({"error": "Checklist item not found"}), 404
@@ -2399,21 +3060,21 @@ def update_checklist_item(slug, item_id):
         previous = {
             row["member_id"]: row["confirmed_at"]
             for row in db.execute(
-                "SELECT member_id, confirmed_at FROM checklist_item_members WHERE item_id = ?",
+                "SELECT member_id, confirmed_at FROM checklist_assignments WHERE item_id = ?",
                 (item_id,),
             )
         }
         member_ids = item.pop("member_ids")
         db.execute(
             """UPDATE checklist_items SET title=?, category=?, notes=?, link_url=?,
-            due_date=?, sort_order=?, updated_at=CURRENT_TIMESTAMP
-            WHERE id=? AND trip_slug=?""",
-            (*item.values(), item_id, slug),
+            due_date=?, sort_order=?, created_by_member_id=?, updated_at=CURRENT_TIMESTAMP
+            WHERE id=? AND trip_id=?""",
+            (item["title"], item["category"], item["notes"], item["link_url"], item["due_date"], item["sort_order"], item["created_by_member_id"], item_id, trip["id"]),
         )
-        db.execute("DELETE FROM checklist_item_members WHERE item_id = ?", (item_id,))
+        db.execute("DELETE FROM checklist_assignments WHERE item_id = ?", (item_id,))
         db.executemany(
-            """INSERT INTO checklist_item_members (item_id, member_id, confirmed_at)
-            VALUES (:item_id, :member_id, :confirmed_at)""",
+            """INSERT INTO checklist_assignments (item_id, member_id, confirmed_at)
+            VALUES (:item_id, :member_id, :confirmed_at) ON CONFLICT DO NOTHING""",
             [
                 {"item_id": item_id, "member_id": value, "confirmed_at": previous.get(value)}
                 for value in member_ids
@@ -2426,12 +3087,18 @@ def update_checklist_item(slug, item_id):
 @app.delete("/api/trips/<slug>/checklist/items/<item_id>")
 def delete_checklist_item(slug, item_id):
     with connection() as db:
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Checklist item not found"}), 404
         if not db.execute(
-            "SELECT 1 FROM checklist_items WHERE id = ? AND trip_slug = ?",
-            (item_id, slug),
+            "SELECT 1 FROM checklist_items WHERE id = ? AND trip_id = ? AND deleted_at IS NULL",
+            (item_id, trip["id"]),
         ).fetchone():
             return jsonify({"error": "Checklist item not found"}), 404
-        db.execute("DELETE FROM checklist_items WHERE id = ?", (item_id,))
+        db.execute(
+            "UPDATE checklist_items SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND trip_id = ?",
+            (item_id, trip["id"]),
+        )
     return "", 204
 
 
@@ -2440,22 +3107,23 @@ def confirm_checklist_member(slug, item_id, member_id):
     payload = request.get_json(force=True)
     confirmed = bool(payload.get("confirmed"))
     with connection() as db:
+        trip_id = trip_id_for_slug(db, slug)
         row = db.execute(
-            """SELECT 1 FROM checklist_item_members cim
-            JOIN checklist_items ci ON ci.id = cim.item_id
-            WHERE cim.item_id = ? AND cim.member_id = ? AND ci.trip_slug = ?""",
-            (item_id, member_id, slug),
+            """SELECT 1 FROM checklist_assignments ca
+            JOIN checklist_items ci ON ci.id = ca.item_id
+            WHERE ca.item_id = ? AND ca.member_id = ? AND ci.trip_id = ? AND ci.deleted_at IS NULL""",
+            (item_id, member_id, trip_id),
         ).fetchone()
         if not row:
             return jsonify({"error": "Checklist assignment not found"}), 404
         db.execute(
-            """UPDATE checklist_item_members
+            """UPDATE checklist_assignments
             SET confirmed_at = CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END
             WHERE item_id = ? AND member_id = ?""",
             (1 if confirmed else 0, item_id, member_id),
         )
         updated = db.execute(
-            """SELECT member_id, confirmed_at FROM checklist_item_members
+            """SELECT member_id, confirmed_at FROM checklist_assignments
             WHERE item_id = ? AND member_id = ?""",
             (item_id, member_id),
         ).fetchone()
@@ -2471,21 +3139,33 @@ def confirm_checklist_member(slug, item_id, member_id):
 def create_node(slug):
     payload = request.get_json(force=True)
     try:
-        item = node_payload(payload)
+        item, image_urls = node_payload(payload)
     except (ValueError, TypeError) as error:
         return jsonify({"error": str(error)}), 400
     node_id = payload.get("id") or f"node-{os.urandom(6).hex()}"
     with connection() as db:
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Trip not found"}), 404
         db.execute(
             """INSERT INTO nodes
-            (id, trip_slug, title, description, type, activity_subtype, time, day, date, end_time, end_day, end_date, timezone, city, address, lat, lng, status, image_url, image_urls,
-            transport_mode, departure_place, arrival_place, departure_timezone, arrival_timezone, arrival_time, arrival_date, service_number, duration,
-            departure_lat, departure_lng, arrival_lat, arrival_lng, place_provider, provider_place_id, coord_system,
-            departure_place_provider, departure_provider_place_id, arrival_place_provider, arrival_provider_place_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (node_id, slug, *item.values()),
+            (id, trip_id, title, description, type, activity_subtype, start_date, start_time, end_date, end_time,
+            timezone, city, address, lat, lng, place_provider, provider_place_id, coord_system, status,
+            transport_mode, service_number, departure_place, departure_lat, departure_lng,
+            departure_provider, departure_provider_place_id, departure_timezone,
+            arrival_date, arrival_time, arrival_place, arrival_lat, arrival_lng,
+            arrival_provider, arrival_provider_place_id, arrival_timezone, duration_seconds)
+            VALUES (:id, :trip_id, :title, :description, :type, :activity_subtype, :start_date, :start_time, :end_date, :end_time,
+            :timezone, :city, :address, :lat, :lng, :place_provider, :provider_place_id, :coord_system, :status,
+            :transport_mode, :service_number, :departure_place, :departure_lat, :departure_lng,
+            :departure_provider, :departure_provider_place_id, :departure_timezone,
+            :arrival_date, :arrival_time, :arrival_place, :arrival_lat, :arrival_lng,
+            :arrival_provider, :arrival_provider_place_id, :arrival_timezone, :duration_seconds)""",
+            {"id": node_id, "trip_id": trip["id"], **item},
         )
-    return jsonify(row_to_node({"id": node_id, **item})), 201
+        sync_owner_attachments(db, trip["id"], "node", node_id, image_urls)
+        created = node_api_by_id(db, node_id)
+    return jsonify(created), 201
 
 
 @app.put("/api/trips/<slug>/nodes/<node_id>")
@@ -2493,40 +3173,80 @@ def update_node(slug, node_id):
     payload = request.get_json(force=True)
     removed_image_urls = []
     with connection() as db:
-        existing = db.execute("SELECT * FROM nodes WHERE id = ? AND trip_slug = ?", (node_id, slug)).fetchone()
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Node not found"}), 404
+        existing = db.execute(
+            "SELECT * FROM nodes WHERE id = ? AND trip_id = ? AND deleted_at IS NULL",
+            (node_id, trip["id"]),
+        ).fetchone()
         if not existing:
             return jsonify({"error": "Node not found"}), 404
-        existing_image_urls = set(image_urls_from_source(existing))
+        existing_images = image_urls_from_owner(
+            db, "node", node_id, existing.get("cover_attachment_id")
+        )
+        existing_view = {
+            **dict(existing),
+            "image_url": existing_images[0] if existing_images else "",
+            "image_urls": existing_images,
+        }
         try:
-            item = node_payload(payload, existing)
+            item, image_urls = node_payload(payload, existing_view)
         except (ValueError, TypeError) as error:
             return jsonify({"error": str(error)}), 400
-        next_image_urls = set(image_urls_from_source(item))
-        removed_image_urls = list(existing_image_urls - next_image_urls)
+        removed_image_urls = list(set(existing_images) - set(image_urls))
         db.execute(
-            """UPDATE nodes SET title=?, description=?, type=?, activity_subtype=?, time=?, day=?, date=?, end_time=?, end_day=?, end_date=?, timezone=?, city=?, address=?, lat=?, lng=?, status=?, image_url=?, image_urls=?,
-            transport_mode=?, departure_place=?, arrival_place=?, departure_timezone=?, arrival_timezone=?, arrival_time=?, arrival_date=?, service_number=?, duration=?,
-            departure_lat=?, departure_lng=?, arrival_lat=?, arrival_lng=?, place_provider=?, provider_place_id=?, coord_system=?,
-            departure_place_provider=?, departure_provider_place_id=?, arrival_place_provider=?, arrival_provider_place_id=?
-            WHERE id=? AND trip_slug=?""",
-            (*item.values(), node_id, slug),
+            """UPDATE nodes SET
+            title=:title, description=:description, type=:type, activity_subtype=:activity_subtype,
+            start_date=:start_date, start_time=:start_time, end_date=:end_date, end_time=:end_time,
+            timezone=:timezone, city=:city, address=:address, lat=:lat, lng=:lng, status=:status,
+            transport_mode=:transport_mode, departure_place=:departure_place, arrival_place=:arrival_place,
+            departure_timezone=:departure_timezone, arrival_timezone=:arrival_timezone,
+            arrival_time=:arrival_time, arrival_date=:arrival_date, service_number=:service_number,
+            duration_seconds=:duration_seconds, departure_lat=:departure_lat, departure_lng=:departure_lng,
+            arrival_lat=:arrival_lat, arrival_lng=:arrival_lng, place_provider=:place_provider,
+            provider_place_id=:provider_place_id, coord_system=:coord_system,
+            departure_provider=:departure_provider, departure_provider_place_id=:departure_provider_place_id,
+            arrival_provider=:arrival_provider, arrival_provider_place_id=:arrival_provider_place_id,
+            updated_at=now()
+            WHERE id=:id AND trip_id=:trip_id""",
+            {"id": node_id, "trip_id": trip["id"], **item},
         )
-        invalidate_node_routes(db, slug, node_id)
+        sync_owner_attachments(db, trip["id"], "node", node_id, image_urls)
+        invalidate_node_routes(db, trip["id"], node_id)
+        updated = node_api_by_id(db, node_id)
     if removed_image_urls:
         delete_unreferenced_uploads(removed_image_urls)
-    return jsonify(row_to_node({"id": node_id, **item}))
+    return jsonify(updated)
 
 
 @app.delete("/api/trips/<slug>/nodes/<node_id>")
 def delete_node(slug, node_id):
     removed_image_urls = []
     with connection() as db:
-        existing = db.execute("SELECT image_url, image_urls FROM nodes WHERE id = ? AND trip_slug = ?", (node_id, slug)).fetchone()
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Node not found"}), 404
+        existing = db.execute(
+            "SELECT id, cover_attachment_id FROM nodes WHERE id = ? AND trip_id = ? AND deleted_at IS NULL",
+            (node_id, trip["id"]),
+        ).fetchone()
         if not existing:
             return jsonify({"error": "Node not found"}), 404
-        removed_image_urls = image_urls_from_source(existing)
-        invalidate_node_routes(db, slug, node_id)
-        db.execute("DELETE FROM nodes WHERE id = ? AND trip_slug = ?", (node_id, slug))
+        removed_image_urls = image_urls_from_owner(
+            db, "node", node_id, existing.get("cover_attachment_id")
+        )
+        invalidate_node_routes(db, trip["id"], node_id)
+        db.execute(
+            """UPDATE edges SET deleted_at = now(), updated_at = now()
+            WHERE trip_id = ? AND deleted_at IS NULL AND (source_node_id = ? OR target_node_id = ?)""",
+            (trip["id"], node_id, node_id),
+        )
+        db.execute(
+            "UPDATE nodes SET deleted_at = now(), updated_at = now() WHERE id = ? AND trip_id = ?",
+            (node_id, trip["id"]),
+        )
+        sync_owner_attachments(db, trip["id"], "node", node_id, [])
     if removed_image_urls:
         delete_unreferenced_uploads(removed_image_urls)
     return "", 204
@@ -2536,23 +3256,26 @@ def delete_node(slug, node_id):
 def create_lodging(slug):
     payload = request.get_json(force=True)
     with connection() as db:
-        if not db.execute("SELECT 1 FROM trips WHERE slug = ?", (slug,)).fetchone():
+        trip = trip_row(db, slug)
+        if not trip:
             return jsonify({"error": "Trip not found"}), 404
         try:
-            item = lodging_payload(payload)
+            item, image_urls = lodging_payload(payload)
         except (ValueError, TypeError) as error:
             return jsonify({"error": str(error)}), 400
         lodging_id = payload.get("id") or f"lodging-{os.urandom(6).hex()}"
         db.execute(
             """INSERT INTO lodgings
-            (id, trip_slug, name, address, city, lat, lng, timezone, image_url, image_urls,
-            booking_site, reservation_no, notes, place_provider, provider_place_id, coord_system)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (lodging_id, slug, *item.values()),
+            (id, trip_id, name, address, city, lat, lng, timezone, notes,
+            place_provider, provider_place_id, coord_system)
+            VALUES (:id, :trip_id, :name, :address, :city, :lat, :lng, :timezone, :notes,
+            :place_provider, :provider_place_id, :coord_system)""",
+            {"id": lodging_id, "trip_id": trip["id"], **item},
         )
+        sync_owner_attachments(db, trip["id"], "lodging", lodging_id, image_urls)
         refresh_route_segments(db, slug)
-        trip = serialize_trip(db, slug)
-    return jsonify(trip), 201
+        result = serialize_trip(db, slug)
+    return jsonify(result), 201
 
 
 @app.put("/api/trips/<slug>/lodgings/<lodging_id>")
@@ -2560,51 +3283,81 @@ def update_lodging(slug, lodging_id):
     payload = request.get_json(force=True)
     removed_image_urls = []
     with connection() as db:
-        existing = db.execute("SELECT * FROM lodgings WHERE id = ? AND trip_slug = ?", (lodging_id, slug)).fetchone()
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Lodging not found"}), 404
+        existing = db.execute(
+            "SELECT * FROM lodgings WHERE id = ? AND trip_id = ? AND deleted_at IS NULL",
+            (lodging_id, trip["id"]),
+        ).fetchone()
         if not existing:
             return jsonify({"error": "Lodging not found"}), 404
-        existing_image_urls = set(image_urls_from_source(existing))
+        existing_images = image_urls_from_owner(
+            db, "lodging", lodging_id, existing.get("cover_attachment_id")
+        )
+        existing_view = {
+            **dict(existing),
+            "image_url": existing_images[0] if existing_images else "",
+            "image_urls": existing_images,
+        }
         try:
-            item = lodging_payload(payload, existing)
+            item, image_urls = lodging_payload(payload, existing_view)
         except (ValueError, TypeError) as error:
             return jsonify({"error": str(error)}), 400
-        next_image_urls = set(image_urls_from_source(item))
-        removed_image_urls = list(existing_image_urls - next_image_urls)
+        removed_image_urls = list(set(existing_images) - set(image_urls))
         db.execute(
-            """UPDATE lodgings SET name=?, address=?, city=?, lat=?, lng=?, timezone=?,
-            image_url=?, image_urls=?, booking_site=?, reservation_no=?, notes=?,
-            place_provider=?, provider_place_id=?, coord_system=?
-            WHERE id=? AND trip_slug=?""",
-            (*item.values(), lodging_id, slug),
+            """UPDATE lodgings SET name=:name, address=:address, city=:city, lat=:lat, lng=:lng,
+            timezone=:timezone, notes=:notes, place_provider=:place_provider,
+            provider_place_id=:provider_place_id, coord_system=:coord_system, updated_at=now()
+            WHERE id=:id AND trip_id=:trip_id""",
+            {"id": lodging_id, "trip_id": trip["id"], **item},
         )
+        sync_owner_attachments(db, trip["id"], "lodging", lodging_id, image_urls)
         refresh_route_segments(db, slug)
-        trip = serialize_trip(db, slug)
+        result = serialize_trip(db, slug)
     if removed_image_urls:
         delete_unreferenced_uploads(removed_image_urls)
-    return jsonify(trip)
+    return jsonify(result)
 
 
 @app.delete("/api/trips/<slug>/lodgings/<lodging_id>")
 def delete_lodging(slug, lodging_id):
     removed_image_urls = []
     with connection() as db:
-        existing = db.execute("SELECT image_url, image_urls FROM lodgings WHERE id = ? AND trip_slug = ?", (lodging_id, slug)).fetchone()
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Lodging not found"}), 404
+        existing = db.execute(
+            "SELECT id, cover_attachment_id FROM lodgings WHERE id = ? AND trip_id = ? AND deleted_at IS NULL",
+            (lodging_id, trip["id"]),
+        ).fetchone()
         if not existing:
             return jsonify({"error": "Lodging not found"}), 404
-        removed_image_urls = image_urls_from_source(existing)
-        db.execute("DELETE FROM lodgings WHERE id = ? AND trip_slug = ?", (lodging_id, slug))
+        removed_image_urls = image_urls_from_owner(
+            db, "lodging", lodging_id, existing.get("cover_attachment_id")
+        )
+        db.execute(
+            "UPDATE stays SET deleted_at = now(), updated_at = now() WHERE lodging_id = ? AND trip_id = ? AND deleted_at IS NULL",
+            (lodging_id, trip["id"]),
+        )
+        db.execute(
+            "UPDATE lodgings SET deleted_at = now(), updated_at = now() WHERE id = ? AND trip_id = ?",
+            (lodging_id, trip["id"]),
+        )
+        sync_owner_attachments(db, trip["id"], "lodging", lodging_id, [])
         refresh_route_segments(db, slug)
-        trip = serialize_trip(db, slug)
+        result = serialize_trip(db, slug)
     if removed_image_urls:
         delete_unreferenced_uploads(removed_image_urls)
-    return jsonify(trip)
+    return jsonify(result)
 
 
 @app.post("/api/trips/<slug>/stays")
 def create_stay(slug):
     payload = request.get_json(force=True)
     with connection() as db:
-        if not db.execute("SELECT 1 FROM trips WHERE slug = ?", (slug,)).fetchone():
+        trip = trip_row(db, slug)
+        if not trip:
             return jsonify({"error": "Trip not found"}), 404
         try:
             item = stay_payload(db, slug, payload)
@@ -2615,21 +3368,30 @@ def create_stay(slug):
             return jsonify({"error": "该住宿在所选时间已有入住区间，请编辑已有区间或调整日期"}), 409
         db.execute(
             """INSERT INTO stays
-            (id, trip_slug, lodging_id, check_in_day, check_in_date, check_in_time,
-            check_out_day, check_out_date, check_out_time, guests, room_type, price, status, notes)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (stay_id, slug, *item.values()),
+            (id, trip_id, lodging_id, check_in_date, check_in_time,
+            check_out_date, check_out_time, timezone, guests, room_type, booking_site,
+            reservation_no, status, notes)
+            VALUES (:id, :trip_id, :lodging_id, :check_in_date, :check_in_time,
+            :check_out_date, :check_out_time, :timezone, :guests, :room_type, :booking_site,
+            :reservation_no, :status, :notes)""",
+            {"id": stay_id, "trip_id": trip["id"], **item},
         )
         refresh_route_segments(db, slug)
-        trip = serialize_trip(db, slug)
-    return jsonify(trip), 201
+        result = serialize_trip(db, slug)
+    return jsonify(result), 201
 
 
 @app.put("/api/trips/<slug>/stays/<stay_id>")
 def update_stay(slug, stay_id):
     payload = request.get_json(force=True)
     with connection() as db:
-        existing = db.execute("SELECT * FROM stays WHERE id = ? AND trip_slug = ?", (stay_id, slug)).fetchone()
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Stay not found"}), 404
+        existing = db.execute(
+            "SELECT * FROM stays WHERE id = ? AND trip_id = ? AND deleted_at IS NULL",
+            (stay_id, trip["id"]),
+        ).fetchone()
         if not existing:
             return jsonify({"error": "Stay not found"}), 404
         try:
@@ -2639,33 +3401,50 @@ def update_stay(slug, stay_id):
         if find_overlapping_stay(db, slug, item, stay_id):
             return jsonify({"error": "该住宿在所选时间已有入住区间，请编辑已有区间或调整日期"}), 409
         db.execute(
-            """UPDATE stays SET lodging_id=?, check_in_day=?, check_in_date=?, check_in_time=?,
-            check_out_day=?, check_out_date=?, check_out_time=?, guests=?, room_type=?,
-            price=?, status=?, notes=?
-            WHERE id=? AND trip_slug=?""",
-            (*item.values(), stay_id, slug),
+            """UPDATE stays SET lodging_id=:lodging_id, check_in_date=:check_in_date,
+            check_in_time=:check_in_time, check_out_date=:check_out_date,
+            check_out_time=:check_out_time, timezone=:timezone, guests=:guests,
+            room_type=:room_type, booking_site=:booking_site, reservation_no=:reservation_no,
+            status=:status, notes=:notes, updated_at=now()
+            WHERE id=:id AND trip_id=:trip_id""",
+            {"id": stay_id, "trip_id": trip["id"], **item},
         )
         refresh_route_segments(db, slug)
-        trip = serialize_trip(db, slug)
-    return jsonify(trip)
+        result = serialize_trip(db, slug)
+    return jsonify(result)
 
 
 @app.delete("/api/trips/<slug>/stays/<stay_id>")
 def delete_stay(slug, stay_id):
     with connection() as db:
-        if not db.execute("SELECT 1 FROM stays WHERE id = ? AND trip_slug = ?", (stay_id, slug)).fetchone():
+        trip = trip_row(db, slug)
+        if not trip:
             return jsonify({"error": "Stay not found"}), 404
-        db.execute("DELETE FROM stays WHERE id = ? AND trip_slug = ?", (stay_id, slug))
+        if not db.execute(
+            "SELECT 1 FROM stays WHERE id = ? AND trip_id = ? AND deleted_at IS NULL",
+            (stay_id, trip["id"]),
+        ).fetchone():
+            return jsonify({"error": "Stay not found"}), 404
+        db.execute(
+            "UPDATE stays SET deleted_at = now(), updated_at = now() WHERE id = ? AND trip_id = ?",
+            (stay_id, trip["id"]),
+        )
         refresh_route_segments(db, slug)
-        trip = serialize_trip(db, slug)
-    return jsonify(trip)
+        result = serialize_trip(db, slug)
+    return jsonify(result)
 
 
 @app.put("/api/trips/<slug>/edges/<edge_id>")
 def update_edge(slug, edge_id):
     payload = request.get_json(force=True)
     with connection() as db:
-        existing = db.execute("SELECT * FROM edges WHERE id = ? AND trip_slug = ?", (edge_id, slug)).fetchone()
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Route segment not found"}), 404
+        existing = db.execute(
+            "SELECT * FROM edges WHERE id = ? AND trip_id = ? AND deleted_at IS NULL",
+            (edge_id, trip["id"]),
+        ).fetchone()
         if not existing:
             return jsonify({"error": "Route segment not found"}), 404
         try:
@@ -2674,8 +3453,8 @@ def update_edge(slug, edge_id):
             return jsonify({"error": str(error)}), 400
         db.execute(
             """UPDATE edges SET transport_type = ?, route_preference = ?, is_manual = ?,
-            is_locked = ?, display_status = ?
-            WHERE id = ? AND trip_slug = ?""",
+            is_locked = ?, display_status = ?, updated_at = now()
+            WHERE id = ? AND trip_id = ?""",
             (
                 item["transport_type"],
                 item["route_preference"],
@@ -2683,34 +3462,38 @@ def update_edge(slug, edge_id):
                 item["is_locked"],
                 item["display_status"],
                 edge_id,
-                slug,
+                trip["id"],
             ),
         )
         refresh_edge_route(db, slug, edge_id)
-        trip = serialize_trip(db, slug)
-    return jsonify(trip)
+        result = serialize_trip(db, slug)
+    return jsonify(result)
 
 
 @app.post("/api/trips/<slug>/auto-connect")
 def auto_connect(slug):
     with connection() as db:
+        trip = trip_row(db, slug)
+        if not trip:
+            return jsonify({"error": "Trip not found"}), 404
         nodes = list(db.execute(
-            """SELECT id, title, type, day, date, time, end_day, end_date, end_time,
+            """SELECT id, title, type, day, start_date AS date, start_time AS time,
+            end_date, end_time,
             lat, lng, transport_mode, departure_lat, departure_lng, arrival_lat, arrival_lng,
             arrival_time, arrival_date
-            FROM nodes
-            WHERE trip_slug = ?
-            AND status != 'unscheduled' AND day > 0 AND time != ''
-            ORDER BY day, time, title""",
-            (slug,),
+            FROM nodes_with_day
+            WHERE trip_id = ? AND deleted_at IS NULL
+            AND status != 'unscheduled' AND day > 0 AND start_time IS NOT NULL
+            ORDER BY day, start_time, title""",
+            (trip["id"],),
         ))
         nodes.sort(key=lambda node: (event_entry_absolute(node), event_exit_absolute(node), node["title"]))
         existing_edges = {
             row["id"]: dict(row)
             for row in db.execute(
                 """SELECT id, transport_type, route_preference, is_manual, is_locked, display_status
-                FROM edges WHERE trip_slug = ?""",
-                (slug,),
+                FROM edges WHERE trip_id = ?""",
+                (trip["id"],),
             )
         }
         generated = []
@@ -2735,39 +3518,42 @@ def auto_connect(slug):
             generated.append(
                 {
                     "id": edge_id,
-                    "trip_slug": slug,
-                    "source": current["id"],
-                    "target": following["id"],
+                    "trip_id": trip["id"],
+                    "source_node_id": current["id"],
+                    "target_node_id": following["id"],
                     "source_anchor": source_anchor,
                     "target_anchor": target_anchor,
                     "link_kind": "connection",
                     "transport_type": transport_type,
                     "route_preference": existing["route_preference"] if existing and existing["is_locked"] else "recommended",
-                    "is_manual": existing["is_manual"] if existing and existing["is_locked"] else 0,
-                    "is_locked": existing["is_locked"] if existing and existing["is_locked"] else 0,
+                    "is_manual": existing["is_manual"] if existing and existing["is_locked"] else False,
+                    "is_locked": existing["is_locked"] if existing and existing["is_locked"] else False,
                     "display_status": existing["display_status"] if existing and existing["is_locked"] else "visible",
-                    "duration": duration,
-                    "distance": f"{km:.1f} km",
+                    "sort_order": index,
                 }
             )
         generated_ids = [edge["id"] for edge in generated]
         if generated_ids:
             placeholders = ",".join("?" for _ in generated_ids)
             db.execute(
-                f"DELETE FROM edges WHERE trip_slug = ? AND id NOT IN ({placeholders})",
-                (slug, *generated_ids),
+                f"UPDATE edges SET deleted_at = now(), updated_at = now() WHERE trip_id = ? AND deleted_at IS NULL AND id NOT IN ({placeholders})",
+                (trip["id"], *generated_ids),
             )
         else:
-            db.execute("DELETE FROM edges WHERE trip_slug = ?", (slug,))
+            db.execute(
+                "UPDATE edges SET deleted_at = now(), updated_at = now() WHERE trip_id = ? AND deleted_at IS NULL",
+                (trip["id"],),
+            )
         db.executemany(
             """INSERT INTO edges
-            (id, trip_slug, source, target, source_anchor, target_anchor, link_kind, transport_type,
-            route_preference, is_manual, is_locked, display_status, duration, distance)
-            VALUES (:id, :trip_slug, :source, :target, :source_anchor, :target_anchor, :link_kind,
-            :transport_type, :route_preference, :is_manual, :is_locked, :display_status, :duration, :distance)
+            (id, trip_id, source_node_id, target_node_id, source_anchor, target_anchor, link_kind,
+            transport_type, route_preference, is_manual, is_locked, display_status, sort_order)
+            VALUES (:id, :trip_id, :source_node_id, :target_node_id, :source_anchor, :target_anchor,
+            :link_kind, :transport_type, :route_preference, :is_manual, :is_locked, :display_status, :sort_order)
             ON CONFLICT(id) DO UPDATE SET
-            source=excluded.source,
-            target=excluded.target,
+            trip_id=excluded.trip_id,
+            source_node_id=excluded.source_node_id,
+            target_node_id=excluded.target_node_id,
             source_anchor=excluded.source_anchor,
             target_anchor=excluded.target_anchor,
             link_kind=excluded.link_kind,
@@ -2776,13 +3562,14 @@ def auto_connect(slug):
             is_manual=excluded.is_manual,
             is_locked=excluded.is_locked,
             display_status=excluded.display_status,
-            duration=excluded.duration,
-            distance=excluded.distance""",
+            sort_order=excluded.sort_order,
+            deleted_at=NULL,
+            updated_at=now()""",
             generated,
         )
         refresh_route_segments(db, slug)
-        trip = serialize_trip(db, slug)
-    return jsonify(trip)
+        result = serialize_trip(db, slug)
+    return jsonify(result)
 
 
 @app.post("/api/trips/<slug>/reset")

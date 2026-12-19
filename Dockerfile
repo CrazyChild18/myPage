@@ -19,6 +19,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend ./backend
 COPY scripts ./scripts
+COPY schema-v3.sql ./
 COPY --from=frontend /app/dist ./dist
 RUN chmod +x ./scripts/docker-entrypoint.sh
 ENV UPLOAD_DIR=/data/uploads
