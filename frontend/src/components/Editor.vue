@@ -1,0 +1,332 @@
+<script setup lang="ts">
+import TimeZone from '@/components/TimeZone.vue'
+import DateField from '@/components/DateField.vue'
+import { ref, computed, watch } from 'vue'
+import { api, type Item, type TripDetail, type Stop } from '@/api/trips'
+import { itemType, labels, typeIcon, message, confirm } from '@/utils/ui'
+import VoyageIcon from './VoyageIcon.vue'
+import MoneyInput from './MoneyInput.vue'
+import dayjs from 'dayjs'
+const props = defineProps<{ item: Item; trip: TripDetail }>()
+const emit = defineEmits(['remove', 'move', 'reschedule'])
+const modes = ['walk', 'car', 'flight', 'train', 'high_speed_rail', 'bus', 'subway', 'ferry', 'other']
+const names = computed(() => modes.map((v) => labels[v]))
+const search = ref(-1),
+  results = ref<Stop[]>([]),
+  error = ref(''),
+  loading = ref(false)
+let generation = 0
+watch(
+  () => props.item.id,
+  () => {
+    generation++
+    results.value = []
+    error.value = ''
+    search.value = -1
+    loading.value = false
+  },
+)
+async function lookup(i: number) {
+  const q = props.item.stops[i].name || props.item.title
+  search.value = i
+  error.value = ''
+  results.value = []
+  if (!q.trim()) {
+    error.value = '请先填写地点'
+    return
+  }
+  const id = ++generation
+  loading.value = true
+  try {
+    const r = await api<any[]>(
+      '/geocode/search?provider=' + props.trip.map_provider + '&q=' + encodeURIComponent(q),
+    )
+    if (id !== generation) return
+    results.value = r.map((s) => ({ ...s, address: s.display_name }))
+    if (!r.length) error.value = '没有找到地点，请换个关键词'
+  } catch (e) {
+    if (id === generation) error.value = message(e)
+  } finally {
+    if (id === generation) loading.value = false
+  }
+}
+function setStop(i: number, s: Stop) {
+  props.item.stops[i] = s
+  search.value = -1
+  if (!props.item.title) props.item.title = s.name
+  if (props.item.type === 'transport') props.item.routes = []
+}
+function clearCoords(i: number) {
+  const s = props.item.stops[i]
+  s.lat = null
+  s.lng = null
+  s.provider = ''
+  s.provider_place_id = ''
+  props.item.routes = []
+  generation++
+  search.value = -1
+  loading.value = false
+}
+function changeStops(i: number, remove = false) {
+  generation++
+  search.value = -1
+  loading.value = false
+  if (remove) props.item.stops.splice(i, 1)
+  else props.item.stops.splice(i, 0, { name: '', address: '' })
+  props.item.routes = []
+}
+function unschedule() {
+  const item = props.item
+  item.date = ''
+  item.end_date = ''
+  item.time = ''
+  item.end_time = ''
+  item.status = 'unscheduled'
+  emit('reschedule')
+}
+function moveDate(v: string) {
+  const item = props.item
+  const offset = item.date ? dayjs(v).diff(dayjs(item.date), 'day') : 0
+  if (item.expense?.spent_date === item.date) item.expense.spent_date = v
+  item.end_date = item.end_date ? dayjs(item.end_date).add(offset, 'day').format('YYYY-MM-DD') : v
+  item.date = v
+  emit('reschedule')
+}
+function time(v: string) {
+  const item = props.item
+  const minutes = dayjs(item.end_date + 'T' + item.end_time).diff(
+    dayjs(item.date + 'T' + item.time),
+    'minute',
+  )
+  item.time = v
+  emit('reschedule')
+  if (minutes >= 0) {
+    const end = dayjs(item.date + 'T' + v).add(minutes, 'minute')
+    item.end_date = end.format('YYYY-MM-DD')
+    item.end_time = end.format('HH:mm')
+  }
+}
+async function remove() {
+  if (await confirm('移除安排', '保存行程后，此项目和关联费用将一起移除。', '移除')) emit('remove')
+}
+function changeMode(i: number) {
+  props.item.details.mode = modes[i]
+  props.item.routes = []
+}
+function schedule() {
+  props.item.status = 'planned'
+  props.item.time = '09:00'
+  props.item.end_time = '10:00'
+  moveDate(props.trip.start_date)
+}
+</script>
+<template>
+  <view class="form">
+    <view class="spread">
+      <view class="row">
+        <view :class="['avatar', itemType(item)]"><VoyageIcon :name="typeIcon[itemType(item)]" /></view>
+        <text class="subhead">编辑{{ labels[itemType(item)] }}</text>
+      </view>
+      <view class="line">
+        <button class="icon-btn" aria-label="上移" @tap="$emit('move', -1)">
+          <VoyageIcon name="arrow-up" />
+        </button>
+        <button class="icon-btn" aria-label="下移" @tap="$emit('move', 1)">
+          <VoyageIcon name="arrow-down" />
+        </button>
+      </view>
+    </view>
+    <view>
+      <text class="label">名称</text>
+      <input v-model="item.title" class="field" :maxlength="100" placeholder="输入安排名称" />
+    </view>
+    <view v-if="item.type === 'transport'" class="cols">
+      <view>
+        <text class="label">交通方式</text>
+        <picker :range="names" @change="changeMode(Number($event.detail.value))">
+          <view class="field spread">
+            {{ labels[item.details.mode || 'other'] }}
+            <VoyageIcon name="chevron-down" />
+          </view>
+        </picker>
+      </view>
+      <view>
+        <text class="label">航班 / 车次</text>
+        <input class="field" v-model="item.details.service_number" placeholder="选填" />
+      </view>
+    </view>
+    <view v-if="item.status === 'unscheduled'" class="note">
+      待安排
+      <button class="mini flat" @tap="schedule">选定日期</button>
+    </view>
+    <template v-else>
+      <view class="cols">
+        <view>
+          <text class="label">{{ item.type === 'lodging' ? '入住' : '开始' }}日期</text>
+          <DateField
+            :start="trip.start_date"
+            :end="trip.end_date"
+            :value="item.date"
+            @change="moveDate($event)"
+          >
+            <view class="field">{{ item.date }}</view>
+          </DateField>
+        </view>
+        <view>
+          <text class="label">当地时间</text>
+          <picker mode="time" :value="item.time" @change="time($event.detail.value)">
+            <view class="field spread">
+              {{ item.time }}
+              <VoyageIcon name="clock-3" :size="15" />
+            </view>
+          </picker>
+        </view>
+        <view>
+          <text class="label">{{ item.type === 'lodging' ? '退房' : '结束' }}日期</text>
+          <DateField
+            :start="trip.start_date"
+            :end="trip.end_date"
+            :value="item.end_date"
+            @change="item.end_date = $event"
+          >
+            <view class="field">{{ item.end_date }}</view>
+          </DateField>
+        </view>
+        <view>
+          <text class="label">当地时间</text>
+          <picker mode="time" :value="item.end_time" @change="item.end_time = $event.detail.value">
+            <view class="field spread">
+              {{ item.end_time }}
+              <VoyageIcon name="clock-3" :size="15" />
+            </view>
+          </picker>
+        </view>
+      </view>
+      <button class="flat mini" @tap="unschedule">
+        <VoyageIcon name="bookmark" :size="15" />
+        移到待安排
+      </button>
+      <view class="cols" v-if="item.type === 'transport'">
+        <view>
+          <text class="label">出发时区</text>
+          <TimeZone v-model="item.timezone" />
+        </view>
+        <view>
+          <text class="label">抵达时区</text>
+          <TimeZone v-model="item.end_timezone" />
+        </view>
+      </view>
+    </template>
+    <view v-for="(stop, i) in item.stops" :key="i">
+      <view class="spread">
+        <text class="label">
+          {{
+            item.type === 'transport'
+              ? i === 0
+                ? '出发地'
+                : i === item.stops.length - 1
+                  ? '到达地'
+                  : '途经点'
+              : '地点'
+          }}
+          · {{ labels[trip.map_provider] }}
+        </text>
+        <button
+          v-if="item.type === 'transport' ? i > 0 && i < item.stops.length - 1 : i > 0"
+          class="mini danger"
+          @tap="changeStops(i, true)"
+        >
+          移除
+        </button>
+      </view>
+      <view class="field row">
+        <VoyageIcon name="map-pin" :size="16" :color="stop.lat != null ? '#13795b' : '#a2ada8'" />
+        <input
+          v-model="stop.name"
+          @input="clearCoords(i)"
+          confirm-type="search"
+          @confirm="lookup(i)"
+          placeholder="搜索地名或手动填写"
+        />
+        <button class="mini flat" @tap="lookup(i)">搜索</button>
+      </view>
+      <view v-if="search === i">
+        <text v-if="loading || error" class="small">{{ loading ? '查询中…' : error }}</text>
+        <view class="result click" v-for="(r, n) in results" :key="n" @tap="setStop(i, r)">
+          <view class="bold">{{ r.name }}</view>
+          <view class="small">{{ r.address }}</view>
+        </view>
+      </view>
+      <input class="field address" v-model="stop.address" placeholder="详细地址（选填）" />
+      <view v-if="item.type === 'transport'" class="cols address">
+        <input class="field" v-model="stop.terminal" placeholder="航站楼" />
+        <input class="field" v-model="stop.platform" placeholder="站台 / 登机口" />
+      </view>
+    </view>
+    <button
+      v-if="item.type !== 'lodging' && item.stops.length < 32"
+      class="mini tinted"
+      @tap="changeStops(item.stops.length - (item.type === 'transport' ? 1 : 0))"
+    >
+      <VoyageIcon name="plus" :size="15" />
+      添加{{ item.type === 'transport' ? '途经点' : '地点' }}
+    </button>
+    <view v-if="item.type === 'lodging'" class="cols">
+      <view>
+        <text class="label">房型</text>
+        <input class="field" v-model="item.details.room_type" />
+      </view>
+      <view>
+        <text class="label">入住人数</text>
+        <input class="field" type="number" v-model="item.details.guests" />
+      </view>
+    </view>
+    <view v-if="item.type === 'transport'" class="cols">
+      <view>
+        <text class="label">承运人</text>
+        <input class="field" v-model="item.details.carrier" />
+      </view>
+      <view>
+        <text class="label">座位</text>
+        <input class="field" v-model="item.details.seat" />
+      </view>
+    </view>
+    <view>
+      <text class="label">预订号</text>
+      <input v-model="item.details.booking_no" class="field" placeholder="选填" />
+    </view>
+    <view>
+      <text class="label">备注</text>
+      <textarea
+        class="field"
+        v-model="item.description"
+        :maxlength="2000"
+        placeholder="营业时间、交通提示或其他信息"
+      />
+    </view>
+    <view class="divider" />
+    <MoneyInput
+      v-if="item.expense"
+      :expense="item.expense"
+      :categories="trip.expenses.categories"
+      optional
+    />
+    <button class="danger" @tap="remove">
+      <VoyageIcon name="trash-2" :size="17" />
+      移除安排
+    </button>
+  </view>
+</template>
+<style scoped>
+.result {
+  padding: 10px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.address {
+  margin-top: 7px;
+}
+.field {
+  padding: 0 9px;
+  font-size: 13px;
+}
+</style>

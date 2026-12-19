@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { authApi, type User } from '@/api/auth'
-import { clearAuthCookie } from '@/api/request'
+import { clearSnapshots } from './cache'
+import { ApiError, clearAuthCookie } from '@/api/request'
 
 let restoreTask: Promise<void> | null = null
 
@@ -54,15 +55,18 @@ export const useAuthStore = defineStore('auth', {
         this.loading = false
       }
     },
-    async logout() {
+    async logout(alreadyRevoked = false) {
+      const account = this.user?.id
       try {
-        await authApi.logout()
-      } catch {
-        /* the local session is cleared even if the server call fails */
+        if (!alreadyRevoked) await authApi.logout()
+      } catch (e) {
+        // The browser cannot revoke an HttpOnly cookie while offline.
+        if (!(e instanceof ApiError && e.status === 401)) throw new Error('未能退出，请联网后重试')
       }
       clearAuthCookie()
       this.user = null
       this.ready = true
+      if (account) await clearSnapshots(account).catch(() => {})
     },
   },
 })

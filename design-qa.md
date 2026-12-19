@@ -1,17 +1,20 @@
-﻿# Design QA
+# 体验验收清单
 
-Reference: selected "member confirmation matrix" image-generation result.
-Prototype: local VoyagePlanner checklist page with mocked API data.
+执行 `./scripts/preview.sh`，使用预览账号测试。在空白浏览器和常用浏览器各打开一次。下面是回归步骤，已执行范围见[进度记录](docs/PROGRESS.md)。
 
-## Checks
+| 功能 | 操作 | 预期结果 |
+| --- | --- | --- |
+| 登录和退出 | 错误密码、正确登录、刷新、退出、后退 | 错误提示明确。登录保持，退出后需重新登录 |
+| 我的行程 | 推荐、搜索、清除筛选、归档和恢复 | 默认票根与其他卡片不重复。全部、空列表和搜索无结果能区分 |
+| 旅行星球 | 拖动、选点、切到另一旅行、打开、关闭 | 高亮与列表一致。无坐标行程可从列表打开。减少动态效果时立即定位 |
+| 工作区 | 选某天、全部、待排、点位、时间轴和详情 | 同步当前项。手机三段切换不丢选择，地图无密钥可退回示意 |
+| 巡览 | 选有多个点位的一天，启动、暂停、上一站、下一站 | 高亮按日期条当前范围变动，手动选择和隐藏页面时停止自动切换 |
+| 编辑和离开 | 添加、拖动、上下移、调时间、改时区、取消、保存、刷新草稿 | 取消不会写入，保存前后位置正确。跨夜合理，重叠提醒能跳到对应事件 |
+| 并发 | 两个窗口同时改不同项目，再试同一项目 | 版本落后收到 409。可合并独立改动，冲突时不覆盖，手动保存仍需确认 |
+| 费用 | 项目金额、其他消费、外币手填、删分类 | 汇总一致，删除分类保留未分类费用，项目费用只在安排处编辑 |
+| 清单和附件 | 分配、确认、改名，上传图片和 PDF，下载原件 | 原确认不丢，图片预览与原件分开，移除成员后旧链接不可访问 |
+| 智能问答 | 首页建旅、行程内提议、拒绝、确认、撤销、后续冲突 | 先核对再执行，可见检索资料。只读不会得到执行按钮，助手关闭仍能编辑 |
+| 打印页 | 打开 12 天样例，打印为 A4 PDF | 末日完整，导航、清单、费用、附件不进入行程单，长标题自然换行 |
+| 角色 | 添加测试账号、绑定占位、转移、移除 | 只读可看不可写，编辑者无成员管理能力，转移后原所有者降为编辑者 |
 
-- Desktop layout matches the selected matrix-first direction.
-- Existing trip header and navigation styling remain consistent.
-- Category rows, member columns, confirmation states, progress, filters, and side summary are present.
-- New-item drawer and member-management modal are functional.
-- Avatar controls include presets, upload, paste handling, circular crop preview, zoom, and positioning.
-- Per-member confirmation updates optimistically and was verified from 2/4 to 3/4.
-- Mobile viewport has no document-level horizontal overflow.
-- No P0, P1, or P2 visual issues remain.
-
-final result: passed
+浏览器建议检查 1440×900、1024×768、390×844、375×812 和 320×640，重点看时间轴滚动、日期选择器、浮层遮挡、底部安全区、键盘弹起和打印分页。微信真机另查胶囊、原生地图、下载域名、相册和 openDocument。App 另查签名、系统权限和返回键。敏感页面截图只保存在本机。

@@ -12,3 +12,10 @@ __pycache__/
 .playwright-cli/
 
 .test_*.py
+
+output/playwright/
+.env.*
+!.env.example
+.ruff_cache/
+backups/
+*.dump

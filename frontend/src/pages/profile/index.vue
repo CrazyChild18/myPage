@@ -1,231 +1,165 @@
 <script setup lang="ts">
-import { ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
+import { ref, reactive } from 'vue'
+import { api } from '@/api/trips'
+import type { User } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
-
+import { login, home, toast, confirm, message } from '@/utils/ui'
+import Topbar from '@/components/Topbar.vue'
+import Modal from '@/components/Modal.vue'
+import VoyageIcon from '@/components/VoyageIcon.vue'
 const auth = useAuthStore()
-const notice = ref('')
-
-onShow(async () => {
-  await auth.restore()
-  if (!auth.isLoggedIn) {
-    uni.reLaunch({ url: '/pages/login/index' })
-  }
-})
-
-function openAdmin() {
-  if (!auth.isAdmin) {
-    notice.value = '只有管理员可以进入账号管理'
+const profile = reactive({ nickname: '', current_password: '', password: '' })
+const users = ref<User[]>([]),
+  selected = ref<User>(),
+  modal = ref(false),
+  busy = ref(false),
+  error = ref('')
+const form = reactive({ username: '', nickname: '', password: '' })
+async function refresh() {
+  await auth.restore(true)
+  if (!auth.user) {
+    login()
     return
   }
-  uni.showToast({ title: '账号管理将在管理端接入', icon: 'none' })
+  profile.nickname = auth.displayName
+  if (auth.isAdmin) users.value = (await api('/admin/users')).users
 }
-
-function editProfile() {
-  uni.showToast({ title: '个人资料编辑将在后续接入', icon: 'none' })
+onShow(() => refresh().catch(toast))
+async function logout() {
+  if (!(await confirm('退出登录', '确认退出当前账号？', '退出'))) return
+  try {
+    await auth.logout()
+    login()
+  } catch (e) {
+    toast(e)
+  }
 }
-
-function about() {
-  uni.showToast({ title: '版本 0.1.0（开发中）', icon: 'none' })
+async function save() {
+  busy.value = true
+  try {
+    await api('/auth/me', 'PUT', profile)
+    if (profile.password) {
+      await auth.logout(true)
+      login()
+      return
+    }
+    await refresh()
+    toast('个人资料已保存')
+  } catch (e) {
+    toast(e)
+  } finally {
+    busy.value = false
+  }
 }
-
-function logout() {
-  uni.showModal({
-    title: '退出登录',
-    content: '退出后需要重新输入账号密码。',
-    confirmText: '退出',
-    confirmColor: '#B14A3A',
-    success: async (res) => {
-      if (!res.confirm) return
-      await auth.logout()
-      uni.reLaunch({ url: '/pages/login/index' })
-    },
-  })
+function edit(u?: User) {
+  selected.value = u
+  Object.assign(form, { username: u?.username || '', nickname: u?.nickname || '', password: '' })
+  modal.value = true
+  error.value = ''
+}
+async function manage(disable = false) {
+  const u = selected.value
+  busy.value = true
+  try {
+    if (u) {
+      const data = disable
+        ? { status: u.status === 'active' ? 'disabled' : 'active' }
+        : { nickname: form.nickname, ...(form.password ? { password: form.password } : {}) }
+      await api('/admin/users/' + u.id, 'PUT', data)
+    } else await api('/admin/users', 'POST', form)
+    modal.value = false
+    await refresh()
+    toast('账号已更新')
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    busy.value = false
+  }
 }
 </script>
-
 <template>
-  <view class="page profile-page">
-    <view class="page-inner">
-      <text class="page-title vp-title">我的</text>
-
-      <view class="vp-card profile-card">
-        <view class="avatar">
-          <image v-if="auth.user?.avatar_url" class="avatar-img" :src="auth.user.avatar_url" mode="aspectFill" />
-          <text v-else>{{ (auth.displayName || '旅').slice(0, 1) }}</text>
-        </view>
-        <view class="profile-main">
-          <view class="profile-name-row">
-            <text class="profile-name vp-title">{{ auth.displayName || '旅行者' }}</text>
-            <text v-if="auth.isAdmin" class="badge badge--admin">管理员</text>
+  <view>
+    <Topbar profile no-chat><button class="flat mobile" @tap="home">我的行程</button></Topbar>
+    <view class="page-narrow flex-col">
+      <view class="block form">
+        <view class="spread">
+          <view class="row">
+            <view class="avatar">{{ auth.displayName.slice(0, 1) }}</view>
+            <view>
+              <view class="subhead">{{ auth.displayName }}</view>
+              <view class="small">
+                {{ auth.user?.username }} · {{ auth.isAdmin ? '管理员' : '旅行者' }}
+              </view>
+            </view>
           </view>
-          <text class="profile-id">@{{ auth.user?.username || '—' }}</text>
-          <text class="profile-state">{{ auth.user?.status === 'active' ? '账号正常' : '账号待激活' }}</text>
+          <button class="danger mini" @tap="logout">
+            <VoyageIcon name="log-out" :size="16" />
+            退出登录
+          </button>
+        </view>
+        <view class="divider" />
+        <view>
+          <text class="label">昵称</text>
+          <input v-model="profile.nickname" class="field" :maxlength="40" />
+        </view>
+        <view class="cols">
+          <view>
+            <text class="label">当前密码</text>
+            <input
+              v-model="profile.current_password"
+              password
+              class="field"
+              placeholder="改密码时填写"
+            />
+          </view>
+          <view>
+            <text class="label">新密码</text>
+            <input v-model="profile.password" password class="field" placeholder="最少 8 位" />
+          </view>
+        </view>
+        <button class="primary" :disabled="busy" @tap="save">保存个人资料</button>
+      </view>
+      <view v-if="auth.isAdmin" class="block flex-col">
+        <view class="spread">
+          <text class="subhead">账号管理</text>
+          <button class="tinted mini" @tap="edit()">
+            <VoyageIcon name="plus" :size="16" />
+            创建账号
+          </button>
+        </view>
+        <view v-for="u in users" :key="u.id" class="spread">
+          <view class="grow">
+            <view class="bold">{{ u.nickname }}</view>
+            <view class="small">{{ u.username }} · {{ u.status === 'active' ? '正常' : '已停用' }}</view>
+          </view>
+          <button class="outline mini" v-if="u.id !== auth.user?.id" @tap="edit(u)">管理</button>
         </view>
       </view>
-
-      <view class="vp-card menu-card">
-        <view class="menu-item" @click="openAdmin">
-          <view>
-            <text class="menu-title">账号管理</text>
-            <text class="menu-sub">创建账号、重置密码、停用账号</text>
-          </view>
-          <text class="menu-arrow">›</text>
-        </view>
-        <view class="menu-item" @click="editProfile">
-          <view>
-            <text class="menu-title">个人资料</text>
-            <text class="menu-sub">昵称、头像</text>
-          </view>
-          <text class="menu-arrow">›</text>
-        </view>
-        <view class="menu-item" @click="about">
-          <view>
-            <text class="menu-title">关于</text>
-            <text class="menu-sub">旅途收藏夹 · VoyagePlanner</text>
-          </view>
-          <text class="menu-arrow">›</text>
-        </view>
-      </view>
-
-      <text v-if="notice" class="notice">{{ notice }}</text>
-
-      <button class="vp-btn vp-btn--ghost logout-btn" @click="logout">退出登录</button>
     </view>
+    <Modal v-if="modal" :title="selected ? '管理账号' : '创建账号'" @close="modal = false">
+      <view class="form">
+        <input
+          v-model="form.username"
+          class="field"
+          :disabled="!!selected"
+          placeholder="用户名，3 至 32 位"
+        />
+        <input v-model="form.nickname" class="field" placeholder="昵称" />
+        <input
+          v-model="form.password"
+          class="field"
+          password
+          :placeholder="selected ? '重置密码，留空不更改' : '初始密码，至少 8 位'"
+        />
+        <view v-if="error" class="error">{{ error }}</view>
+        <view class="spread">
+          <button class="mini danger" v-if="selected" :disabled="busy" @tap="manage(true)">
+            {{ selected.status === 'active' ? '停用账号' : '启用账号' }}
+          </button>
+          <button class="primary" :disabled="busy" @tap="manage()">保存</button>
+        </view>
+      </view>
+    </Modal>
   </view>
 </template>
-
-<style lang="scss" scoped>
-.profile-page {
-  padding-bottom: 80rpx;
-}
-
-.page-title {
-  display: block;
-  margin: 18rpx 0 30rpx;
-  font-size: 50rpx;
-}
-
-.profile-card {
-  display: flex;
-  align-items: center;
-  padding: 36rpx;
-}
-
-.avatar {
-  width: 116rpx;
-  height: 116rpx;
-  border-radius: 50%;
-  background: $vp-moss;
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 44rpx;
-  font-weight: 700;
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.avatar-img {
-  width: 100%;
-  height: 100%;
-}
-
-.profile-main {
-  margin-left: 28rpx;
-  min-width: 0;
-}
-
-.profile-name-row {
-  display: flex;
-  align-items: center;
-  gap: 12rpx;
-}
-
-.profile-name {
-  font-size: 38rpx;
-}
-
-.badge {
-  padding: 4rpx 14rpx;
-  border-radius: 999rpx;
-  font-size: 20rpx;
-}
-
-.badge--admin {
-  background: rgba(232, 184, 74, 0.22);
-  color: #805b10;
-}
-
-.profile-id {
-  display: block;
-  margin-top: 6rpx;
-  color: $vp-muted;
-  font-size: 24rpx;
-}
-
-.profile-state {
-  display: block;
-  margin-top: 12rpx;
-  color: $vp-moss;
-  font-size: 22rpx;
-}
-
-.menu-card {
-  margin-top: 24rpx;
-  padding: 4rpx 24rpx;
-}
-
-.menu-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 28rpx 0;
-  border-bottom: 1px solid $vp-line;
-}
-
-.menu-item:last-child {
-  border-bottom: none;
-}
-
-.menu-title {
-  display: block;
-  font-size: 28rpx;
-  font-weight: 600;
-}
-
-.menu-sub {
-  display: block;
-  margin-top: 6rpx;
-  color: $vp-muted;
-  font-size: 22rpx;
-}
-
-.menu-arrow {
-  color: $vp-muted;
-  font-size: 36rpx;
-}
-
-.notice {
-  display: block;
-  margin-top: 20rpx;
-  color: $vp-terracotta;
-  font-size: 24rpx;
-}
-
-.logout-btn {
-  margin-top: 36rpx;
-  width: 100%;
-}
-
-@media (min-width: 1024px) {
-  .profile-page .page-inner {
-    max-width: 720px;
-  }
-
-  .page-title {
-    font-size: 40px;
-  }
-}
-</style>

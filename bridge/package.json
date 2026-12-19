@@ -1,0 +1,9 @@
+{
+  "name": "voyage-dsh-runner",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Optional, isolated VoyagePlanner DSH sidecar",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.4"
+  }
+}

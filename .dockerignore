@@ -9,3 +9,15 @@ backend/uploads
 .DS_Store
 .venv
 __pycache__
+
+**/node_modules
+**/dist
+output
+.ruff_cache
+**/__pycache__
+**/.env*
+docs
+backups
+**/*.dump
+**/*.local
+**/.*.local

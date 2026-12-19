@@ -1,0 +1,5 @@
+{
+  "name": "dsh-profile-travel-assistant",
+  "private": true,
+  "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base","@deepseek-ai/dsh-headless"] } }
+}

@@ -1,241 +1,192 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
-import { onLoad, onShow } from '@dcloudio/uni-app'
+import { onShow } from '@dcloudio/uni-app'
+import VoyageIcon from '@/components/VoyageIcon.vue'
 import { useAuthStore } from '@/stores/auth'
-
-const auth = useAuthStore()
-const form = reactive({ username: '', password: '' })
-const submitting = ref(false)
-const message = ref('')
-
-onLoad((query) => {
-  if (query?.username) form.username = String(query.username)
-})
-
+import { home } from '@/utils/ui'
+const auth = useAuthStore(),
+  form = reactive({ username: '', password: '' }),
+  reveal = ref(false)
 onShow(async () => {
-  await auth.restore()
-  if (auth.isLoggedIn) {
-    uni.switchTab({ url: '/pages/home/index' })
-  }
+  await auth.restore(true)
+  if (auth.isLoggedIn) home()
 })
-
 async function submit() {
-  message.value = ''
+  if (auth.loading) return
   if (!form.username.trim() || !form.password) {
-    message.value = '请输入用户名和密码'
+    auth.error = '请输入用户名和密码'
     return
   }
-  submitting.value = true
   try {
     await auth.login(form.username, form.password)
-    uni.switchTab({ url: '/pages/home/index' })
-  } catch (error) {
-    message.value = error instanceof Error ? error.message : '登录失败，请稍后再试'
-  } finally {
-    submitting.value = false
+    home()
+  } catch {
+    /* Pinia exposes the error inline */
   }
 }
 </script>
-
 <template>
-  <view class="login-page">
-    <view class="login-orb login-orb--one" />
-    <view class="login-orb login-orb--two" />
-
-    <view class="login-inner">
-      <view class="brand">
-        <text class="brand-kicker">VOYAGE PLANNER</text>
-        <text class="brand-title vp-title">旅途收藏夹</text>
-        <text class="brand-sub">把想去的地方，慢慢排成一段旅程。</text>
+  <view class="login">
+    <view class="landscape">
+      <image class="photo" src="/static/iceland.jpg" mode="aspectFill" />
+      <view class="shade" />
+      <view class="brand row">
+        <view class="logo center"><VoyageIcon name="navigation" :size="24" /></view>
+        VoyagePlanner
       </view>
-
-      <view class="vp-card login-card">
-        <view class="login-card-head">
-          <text class="login-card-title">登录</text>
-          <text class="login-card-hint">继续整理你的旅行</text>
+      <view class="caption">
+        <view class="eyebrow line">
+          <VoyageIcon name="map-pin" :size="15" />
+          冰岛 · 塞里雅兰瀑布
         </view>
-
-        <view class="field">
-          <text class="field-label">用户名</text>
-          <input
-            v-model="form.username"
-            class="field-input"
-            placeholder="请输入用户名"
-            placeholder-class="field-placeholder"
-            confirm-type="next"
-          />
+        <view class="serif slogan">
+          沿途的每一站，
+          <br />
+          都值得期待。
         </view>
-
-        <view class="field">
-          <text class="field-label">密码</text>
-          <input
-            v-model="form.password"
-            class="field-input"
-            password
-            placeholder="请输入密码"
-            placeholder-class="field-placeholder"
-            confirm-type="done"
-            @confirm="submit"
-          />
+      </view>
+    </view>
+    <view class="sign center">
+      <view class="form">
+        <view class="kicker row">
+          <VoyageIcon name="plane" :size="19" />
+          VOYAGE PLANNER
         </view>
-
-        <text v-if="message" class="login-error">{{ message }}</text>
-
-        <button class="vp-btn login-submit" :disabled="submitting" :loading="submitting" @click="submit">
-          {{ submitting ? '正在登录…' : '进入旅途' }}
+        <view class="intro">
+          <view class="serif">欢迎回来</view>
+          <text class="muted">登录后，继续规划你的下一趟旅行。</text>
+        </view>
+        <view>
+          <text class="label">用户名</text>
+          <view class="field row">
+            <VoyageIcon name="user-round" color="#6b8278" />
+            <input v-model="form.username" placeholder="输入用户名" confirm-type="next" />
+          </view>
+        </view>
+        <view>
+          <text class="label">密码</text>
+          <view class="field row">
+            <VoyageIcon name="lock-keyhole" color="#6b8278" />
+            <input
+              v-model="form.password"
+              :password="!reveal"
+              placeholder="输入密码"
+              confirm-type="done"
+              @confirm="submit"
+            />
+            <button class="icon-btn" aria-label="显示或隐藏密码" @tap="reveal = !reveal">
+              <VoyageIcon :name="reveal ? 'eye-off' : 'eye'" />
+            </button>
+          </view>
+        </view>
+        <view v-if="auth.error" class="error">{{ auth.error }}</view>
+        <button class="primary" :disabled="auth.loading" @tap="submit">
+          {{ auth.loading ? '正在登录…' : '登录' }}
+          <VoyageIcon name="arrow-right" />
         </button>
-
-        <text class="login-foot">账号由管理员在「账号管理」中创建。</text>
+        <view class="small center">账号由管理员创建，忘记密码请联系管理员。</view>
       </view>
     </view>
   </view>
 </template>
-
-<style lang="scss" scoped>
-.login-page {
-  position: relative;
+<style scoped lang="scss">
+.login {
+  display: grid;
+  grid-template-columns: 55% 45%;
   min-height: 100vh;
-  overflow: hidden;
-  background:
-    radial-gradient(circle at 15% 10%, rgba(232, 184, 74, 0.22), transparent 28%),
-    radial-gradient(circle at 88% 82%, rgba(201, 107, 74, 0.18), transparent 30%),
-    $vp-paper;
+  background: #fff;
 }
-
-.login-orb {
-  position: absolute;
-  border-radius: 999rpx;
-  border: 1px solid rgba(91, 111, 78, 0.18);
-}
-
-.login-orb--one {
-  width: 420rpx;
-  height: 420rpx;
-  top: -160rpx;
-  right: -120rpx;
-}
-
-.login-orb--two {
-  width: 300rpx;
-  height: 300rpx;
-  bottom: -110rpx;
-  left: -90rpx;
-  border-color: rgba(201, 107, 74, 0.2);
-}
-
-.login-inner {
+.landscape {
   position: relative;
-  z-index: 1;
-  min-height: 100vh;
-  padding: 140rpx 40rpx 80rpx;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-}
-
-.brand {
-  display: flex;
-  flex-direction: column;
-  margin-bottom: 56rpx;
-}
-
-.brand-kicker {
-  font-size: 20rpx;
-  letter-spacing: 6rpx;
-  color: $vp-moss;
-  font-weight: 600;
-}
-
-.brand-title {
-  margin-top: 14rpx;
-  font-size: 68rpx;
-  line-height: 1.1;
-  color: $vp-ink;
-}
-
-.brand-sub {
-  margin-top: 18rpx;
-  color: $vp-muted;
-  font-size: 26rpx;
-}
-
-.login-card {
-  padding: 44rpx 32rpx 36rpx;
-}
-
-.login-card-head {
-  display: flex;
-  align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 34rpx;
+  padding: 48px 8% 80px;
+  color: white;
 }
-
-.login-card-title {
-  font-size: 36rpx;
+.photo,
+.shade {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.shade {
+  background: linear-gradient(#082d2670, transparent 40%, #09241fd6);
+}
+.brand,
+.caption {
+  position: relative;
+}
+.logo {
+  border-radius: 13px 13px 13px 3px;
+  background: white;
+  color: var(--teal);
+  width: 42px;
+  height: 42px;
+}
+.brand {
+  font-size: 24px;
+  letter-spacing: -1px;
   font-weight: 700;
-  color: $vp-ink;
 }
-
-.login-card-hint {
-  font-size: 22rpx;
-  color: $vp-muted;
+.slogan {
+  font-size: clamp(34px, 3.8vw, 62px);
+  line-height: 1.36;
+  margin-top: 20px;
+  letter-spacing: 2px;
 }
-
+.sign {
+  padding: 40px 26px;
+}
+.form {
+  width: 100%;
+  max-width: 372px;
+  gap: 22px;
+}
+.intro {
+  margin: 4px 0 13px;
+}
+.intro .serif {
+  font-size: 36px;
+  margin-bottom: 4px;
+}
+.primary {
+  height: 50px;
+  margin-top: 5px;
+  font-size: 16px;
+}
 .field {
-  margin-bottom: 28rpx;
+  height: 50px;
 }
-
-.field-label {
-  display: block;
-  margin-bottom: 14rpx;
-  font-size: 24rpx;
-  color: $vp-muted;
-}
-
-.field-input {
-  width: 100%;
-  height: 92rpx;
-  padding: 0 26rpx;
-  border: 1px solid $vp-line;
-  border-radius: 16rpx;
-  background: rgba(255, 255, 255, 0.55);
-  color: $vp-ink;
-  font-size: 30rpx;
-}
-
-.field-placeholder {
-  color: #a9a092;
-}
-
-.login-error {
-  display: block;
-  margin: -4rpx 0 20rpx;
-  color: $vp-danger;
-  font-size: 24rpx;
-}
-
-.login-submit {
-  width: 100%;
-  margin-top: 8rpx;
-}
-
-.login-foot {
-  display: block;
-  margin-top: 28rpx;
-  text-align: center;
-  font-size: 22rpx;
-  color: $vp-muted;
-}
-
-@media (min-width: 1024px) {
-  .login-inner {
-    max-width: 480px;
-    margin: 0 auto;
-    padding-top: 80px;
+@media (max-width: 800px) {
+  .login {
+    display: block;
   }
-
-  .login-card {
-    padding: 40px 36px 32px;
+  .landscape {
+    height: 32vh;
+    min-height: 200px;
+    padding: calc(28px + var(--status-bar-height, 0px)) 24px 42px;
+  }
+  .slogan,
+  .kicker {
+    display: none;
+  }
+  .sign {
+    margin-top: -24px;
+    border-radius: 24px 24px 0 0;
+    position: relative;
+    background: white;
+    padding: 29px 24px;
+  }
+  .form {
+    gap: 18px;
+  }
+  .intro .serif {
+    font-size: 30px;
+  }
+  .brand {
+    font-size: 21px;
   }
 }
 </style>

@@ -1,15 +1,54 @@
-# Voyage Planner Context
+# 代码地图与数据流
 
-## Domain Language
+## 运行形态
 
-- **行程区域**: 一段旅行的主要地图语境，分为 `domestic` 和 `overseas`。国内行程使用高德，境外行程使用 Google。
-- **地图供应商**: 地图展示、地点检索、地址解析和路线能力的来源，目前为 `amap` 或 `google`。
-- **坐标系**: 地点在数据层保存和渲染时采用的坐标约定。跨平台数据默认保存 WGS84；高德渲染时转换为 GCJ-02。
-- **地点来源**: 用户选择地点时返回的供应商身份和地点 ID，例如 Google Place ID 或高德 POI ID。
-- **路线来源**: 路线几何和时长来自哪个供应商。当前阶段先保留现有直线/大圆渲染，后续按地图供应商接入正式路线。
+面向小规模协作。一个 Flask 应用同时提供前端静态文件和 API，一个 PostgreSQL 实例持久化业务记录，一个受保护的文件目录存原件及预览。助手作为可选进程独立连接。没有额外的队列、缓存服务器或专用地图库。
 
-## Architecture Notes
+```mermaid
+flowchart LR
+  UI[uni-app H5 / 小程序 / App] -->|同源 Cookie 或 Bearer| API[Flask]
+  API --> PG[(PostgreSQL)]
+  API --> Files[私有附件目录]
+  API --> Maps[地图 / 汇率 / 天气 / 检索]
+  API -->|受信任内网 HTTP| Bridge[DSH bridge]
+  Bridge --> DSH[travel-assistant]
+  DSH --> Model[模型网关]
+  DSH -->|stdio| MCP[旅游 MCP]
+  MCP -->|有时限的单轮凭证| API
+```
 
-- 地图能力应该集中在地图供应商 Module 后面。页面只关心当前行程的地图供应商，不直接知道 Google/高德请求细节。
-- 地点检索只在用户点击搜索时触发，结果进入缓存，避免个人项目里因为输入联想造成不必要计费。
-- 数据模型需要保存地点来源和坐标系，让 Web、Android、Mac 后续可以共用同一份行程数据。
+后端采用 [Flask 蓝图](https://flask.palletsprojects.com/en/stable/blueprints/) 分模块。`app.py` 统一处理入口、鉴权、错误响应和事务。`settings.py` 读取配置，`database.py` 负责 psycopg 适配和迁移。`transactions.py` 让业务模块复用请求连接，成功才提交，错误和异常均回滚，文件按提交结果清理。
+
+## 一次编辑怎样保存
+
+1. `pages-trip/workspace.vue` 通过 `stores/trip.ts` 加载 `bundle`。页面可见且没有编辑时，每 25 秒携带 `since` 查询。相同版本返回轻量响应。
+2. `stores/itinerary.ts` 进入编辑复制快照，保留一份草稿。地点重选时即时更新点位。拖动和输入期间不请求行车路线。`stores/cache.ts` 在设备保存草稿，H5 用 IndexedDB，小程序和 App 用 uni 存储。
+3. 保存提交增删改命令、`expected_revision` 和 `op_id`。`backend/app.py` 校验设备会话、成员身份与角色。行程写入使用 `SELECT ... FOR UPDATE` 串行化。读取整包使用[可重复读](https://www.postgresql.org/docs/current/transaction-iso.html)保证一次读取内的版本一致。
+4. `trips.change_event` 委托 `events.save` 更新内容、位置与详情。费用、路线等关联数据在同一事务维护。重复提交相同操作编号和相同内容返回上次的编号映射。不同请求复用编号或版本落后返回 409。
+5. `stores/draft.ts` 比较原快照、设备草稿和最新服务端记录。不同项目可以在确认后合并，仍需保存。同一项目双改、删除与编辑冲突时列出名称，保留草稿等用户处理。没有背景自动覆盖。
+6. `access.py` 从相关表最大 revision 合成行程版本。新增修改表要同时检查列表 SQL 与整包 SQL。硬删除最后一个关联行时需要同步更新父记录。路线本身为派生缓存，手动重算时显式更新行程版本。
+
+## 数据词汇
+
+| 名称 | 含义 |
+| --- | --- |
+| `users`、`auth_sessions` | 账号和每次登录设备。用户状态、会话记录及 `auth_version` 共同决定身份是否有效 |
+| `trips`、`trip_members` | 行程和可访问成员。`travelers` 是出行人数，成员列表是共享与清单分工关系，两者可以不同 |
+| `itinerary_items` | 一次活动、一段交通或一次连续入住。跨日依然只有一个主记录 |
+| `event_stops` | 事件内按序号排列的地点。交通有起点、终点和可选经停，坐标可空 |
+| `placements` | 第几天、结束日和显示顺序。日期来自事件时间，待排允许为空 |
+| `activity_details`、`transport_details`、`lodging_details` | 类型细节。`journey_id` 与 `parent_item_id` 预留多段组合，当前无完整分组界面 |
+| `event_routes` | 相邻站点的路线缓存，29 天后读时失效。估算标记 `approximate` |
+| `expenses`、`expense_categories`、`expense_buckets` | 唯一费用账本、每趟旅行分类、隐藏的其他消费桶。总价只聚合有效行的 `base_amount` |
+| `attachments` | 归属行程、事件或费用。数据库保存元数据和存储键，文件从鉴权后的 `/uploads/` 读取 |
+| `assistant_threads`、`assistant_messages`、`assistant_audit` | 私有会话、消息及提案、执行和撤销快照。另有 DSH 自己的会话目录，部署要保护两处 |
+| `itinerary_saves` | 用户与行程范围内的操作编号、请求摘要和结果，解决重试重复创建 |
+
+## 迁移演进
+
+- v3 为历史基线，v4 引入账号字段和费用分类、费用桶、关联项目，v5 添加小写用户名唯一索引。
+- v6 引入事件、行程摆放、旅行助手和写入记录。`events.import_legacy` 与 SQL 在同一事务运行。源表 `nodes`、`stays`、`lodgings` 等保留。`edges` 与路线缓存不回填。旧行程、成员和文件仍使用原标识。一个酒店多次入住时，酒店级附件归到首个匹配入住，入住附件按原入住转移。剩余旧归属移到行程层。
+- v7 添加设备会话和写入重试摘要，v8 保存真实工具返回的参考链接并补索引。所有待执行版本在 advisory lock 下顺序执行。数据库初始化迁移与启动后的账号初始化分属两个事务。
+- 回滚时旧版没有新事件写入记录，不能只换 UI 或降版本号。按[部署手册](docs/DEPLOYMENT.md)恢复一致快照。
+
+旧代码和旧设计可通过 Git 历史查看。当前 UI 在 `frontend/`。`backend/legacy.py` 只供显式启用的本地样例初始化，线上保持 `SEED_DEMO` 关闭。

@@ -1,0 +1,67 @@
+# HTTP 接口速查
+
+实际路由以 `backend/*.py` 的蓝图为准。类型见 [trips.ts](../frontend/src/api/trips.ts)、[auth.ts](../frontend/src/api/auth.ts)。下面用 `T` 代表 `/api/trips/{slug}`，`slug` 需要按路径段编码，包括中文。
+
+## 认证、配置和错误
+
+- `GET /api/health` 检查 API 和数据库。`GET /api/auth/session` 返回 `{user}`，过期或未登录为 null。除登录和受保护工具回调等例外，其余业务接口需要登录。
+- `POST /api/auth/login` 接受 `username`、`password`。H5 使用同源 HttpOnly Cookie，写操作校验 Origin，缺少 Origin 时要求头 `X-Voyage-Client: web`。小程序与 App 登录体增加 `client: "native"`，保存返回的 token，后续带 `Authorization: Bearer <token>`。`POST /api/auth/logout` 撤销当前设备。
+- `GET /api/auth/me` 读取个人资料。`PUT /api/auth/me` 更新 `nickname`，改密同时传 `current_password` 和 `password`。`GET /api/users?q=` 搜索已有账号，管理员通过 `GET/POST /api/admin/users`、`PUT /api/admin/users/{id}` 管理账号。
+- `GET /api/map-providers` 返回 `defaults`、`providers`、`public_keys`。`GET /api/geocode/search?provider=…&q=…&city=…` 与 `GET /api/geocode/reverse?provider=…&lat=…&lng=…` 使用 WGS84。`GET /api/exchange-rate?currency=USD&date=2030-06-04` 返回 CNY 参考汇率字符串。
+- 业务失败通常返回 `{error}`。400 字段或确认无效，401 重登，403 身份有效但无此写权限，404 记录不存在或无查看权限，409 冲突，413 文件过大，429 限流，503 外部能力暂不可用。不要把内部异常或带 key 的 URL 展示在界面。
+
+## 行程和同步
+
+| 方法和路径 | 行为 |
+| --- | --- |
+| `GET /api/trips` | 当前用户可见的行程数组，含成员、角色、计数、首个点 `anchor=[lng,lat]`、金额与版本 |
+| `POST /api/trips` | 私有新行程，至少传 title、start_date、end_date。推荐指定 trip_region、timezone、origin、travelers |
+| `GET T/bundle` 或 `GET T` | 摘要加 itinerary_items、checklist、expenses、attachments，支持 If-None-Match 命中返回 304，`?since=版本` 命中返回 `{revision,notModified:true}` |
+| `POST T/copy` | 可传 title、start_date、travelers，返回新行程。只读成员同样可以复制 |
+| `PUT T` 或 `PATCH T` | 更新设置。日期调整会校验所有事件，地图变更清除旧路线 |
+| `DELETE T` | 所有者软删除 |
+| `PUT T/itinerary` | 1–500 条同事务变更。成功返回 `{ids,revision}`，ids 对应命令顺序 |
+| `POST T/routes` | 手动刷新交通，返回 updated、approximate、retained、missing 段数 |
+
+**写入版本**适用于修改现有行程及子资源的操作。JSON、multipart 带 `expected_revision`，或用 `X-Trip-Revision` 请求头。复制、对话与拒绝提案不修改源行程，无需该字段。409 返回最新版本时先取整包再对比，避免把最新版本号直接填入旧命令。除明确返回版本的操作，写成功后刷新整包。
+
+例子中以 2030 年 6 月开头的行程为例。操作编号由客户端生成，以下示意版本须替换为实际值。
+
+```json
+{
+  "expected_revision": 128,
+  "op_id": "device-local-example-1",
+  "changes": [
+    {
+      "op": "create",
+      "fields": {
+        "title": "湖边散步",
+        "type": "activity",
+        "date": "2030-06-04",
+        "time": "09:00",
+        "end_time": "10:00",
+        "timezone": "Asia/Shanghai",
+        "stops": [{ "name": "西湖", "city": "杭州" }],
+        "details": { "activity_subtype": "sightseeing" },
+        "expense": { "amount": "20.00", "currency": "CNY" }
+      }
+    }
+  ]
+}
+```
+
+`update` 和 `delete` 的命令与 `op` 同级传已有事件 `id`，删除省略 fields。更新可仅传改动字段，传入 stops 时需提供完整有序列表。项目金额留空可清除，不传 expense 保留。交通 type 为 transport，至少两个 stops，details.mode 可选 walk、car、flight 等。住宿 type 为 lodging，需保证退房时间晚于入住。结束日期用 end_date、结束时区用 end_timezone，待排用 status=unscheduled。
+
+## 子资源
+
+| 路径 | 操作 |
+| --- | --- |
+| `T/members` | GET、POST，传已有 user_id、name、role。`/{member_id}` 用 PUT、DELETE。`/{member_id}/transfer-owner` 用 POST |
+| `T/checklist` | GET 整份清单。`/items` POST title、category、member_ids、notes、due_date。`/items/{id}` PUT、DELETE，`/items/{id}/members/{member_id}` PUT confirmed 布尔值 |
+| `T/expenses` | GET 账本和汇总，POST 其他消费，`/{id}` PUT、DELETE。项目金额走 itinerary。传 title、amount、currency、spent_date，可传 category_id、exchange_rate、notes |
+| `T/expense-categories` | GET、POST，`/{id}` PUT、DELETE |
+| `T/attachments` | GET 可按 owner_type 和 owner_id 筛选。POST multipart 传 file、owner_type、owner_id、expected_revision。`/{id}` DELETE |
+| `/uploads/{path}` | 按行程权限读取。加 `?download=1` 下载。有原件的新图片优先返回原件 |
+| `T/assistant`、`/api/assistant` | 会话、生成、提案确认和撤销见 [DSH 接口](ASSISTANT.md) |
+
+实际可执行请求样例在 [工作流测试](../tests/test_workflows.py) 和 [本地预览冒烟](../scripts/preview.py) 中。

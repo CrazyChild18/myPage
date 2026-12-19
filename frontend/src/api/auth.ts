@@ -19,7 +19,7 @@ export const authApi = {
     })
   },
   me() {
-    return request<{ user: User }>({ url: '/api/auth/me' })
+    return request<{ user: User | null }>({ url: '/api/auth/session' })
   },
   logout() {
     return request<{ ok: boolean }>({ url: '/api/auth/logout', method: 'POST' })

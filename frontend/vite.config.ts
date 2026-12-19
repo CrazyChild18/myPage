@@ -1,21 +1,21 @@
 import { defineConfig } from 'vite'
 import uni from '@dcloudio/vite-plugin-uni'
 
-const apiTarget = process.env.VITE_API_TARGET || 'http://127.0.0.1:25565'
+const apiTarget = process.env.VITE_API_TARGET || 'http://127.0.0.1:18926'
 
 export default defineConfig({
   plugins: [uni()],
   server: {
-    host: '0.0.0.0',
+    host: '127.0.0.1',
     port: 5173,
     proxy: {
       '/api': {
         target: apiTarget,
-        changeOrigin: true,
+        changeOrigin: false,
       },
       '/uploads': {
         target: apiTarget,
-        changeOrigin: true,
+        changeOrigin: false,
       },
     },
   },

@@ -1,156 +1,50 @@
-# VoyagePlanner
+# VoyagePlanner · 旅途收藏夹
 
-面向同行者共享查看和维护的旅行行程应用。当前正在从 React/Vite Web 迁移到 uni-app（Vue 3，H5/小程序/App）；旧 React Web 仍保留，后端使用 Flask，数据持久化已经统一迁移到 PostgreSQL。
+给自己和同行人用的旅行规划工具。用一张票根找到下一趟旅行，在时间轴上安排交通、住宿和活动，从地图查看每天要去的地方。费用、清单、附件和行程单跟着同一趟旅行走。
 
-## 文档
+![本地示例行程首页](docs/screens/home.png)
 
-- [功能模块设计](docs/功能模块设计.md)
-- [前端设计](docs/前端设计.md)
-- [项目进度](docs/PROGRESS.md)
-- [地图 API Key](docs/API_KEYS.md)
+## 本地体验
 
-## 功能
+使用普通用户运行，推荐 macOS 或 Linux、Python 3.12 或 uv、npm 和 Node 24.22.3 以上的 24.x 或 Node 26.13.1 起。首次需要下载依赖。预览使用独立的本地 PostgreSQL、上传目录和 DSH 配置，可以不装 Docker。
 
-- 地图与时间轴联动，按天查看行程
-- 景点、交通和住宿信息维护，支持图片上传与删除
-- PostgreSQL 多应用共享持久化
-- 打印和导出完整行程明细
-
-## 地图配置
-
-国内行程默认使用腾讯地图（GCJ-02，与微信小程序 `<map>` 同源），境外行程使用 Google Maps（WGS84）。高德地图保留为回退选项，可通过 `DEFAULT_DOMESTIC_MAP_PROVIDER=amap` 切回。地点坐标以 WGS84 为统一存储格式，腾讯/高德渲染或调用时转换为 GCJ-02。公开的浏览器 Key 由 `GET /api/map-providers` 下发，后端 Web Service Key 仅保存在运行环境中。
-
-腾讯地图需要两个 Key：
-
-- `TENCENT_MAP_SERVICE_KEY`：WebService API Key，供服务端地点搜索、逆地理编码、路线规划使用，不暴露给浏览器。
-- `TENCENT_MAP_JS_KEY`：JavaScript API GL Key，供 H5/App 端渲染地图使用，可公开。
-
-两者都在[腾讯位置服务控制台](https://lbs.qq.com/dev/console/application/mine)的「我的应用」中创建。当前版本仍保留 `AMAP_WEB_SERVICE_KEY` 与高德前端配置，便于回退。
-## 运行配置
-
-复制 `.env.example` 为 `.env`，然后设置地图密钥、PostgreSQL 用户与密码。真实 `.env` 和数据库密码不要提交到 Git。地图 Key 的汇总见 [docs/API_KEYS.md](docs/API_KEYS.md)；该文件按项目所有者要求提交，仓库为 public，请自行限制配额和来源。
-
-账号密码登录（A5）还需要：
-
-```dotenv
-SECRET_KEY=<随机长字符串>
-SESSION_COOKIE_SECURE=1
-BOOTSTRAP_USERNAME=liyunkai
-BOOTSTRAP_PASSWORD=<至少 8 位>
+```sh
+./scripts/preview.sh
 ```
 
-`BOOTSTRAP_*` 仅在首次启动、默认 owner 还没有用户名时用来初始化管理员；初始化完成后可以从 `.env` 删除。`SESSION_COOKIE_SECURE=1` 要求站点走 HTTPS；本地纯 HTTP 调试时设为 `0`。
+1. 打开 [本机预览](http://127.0.0.1:18926/)。用户名为 `voyager`，密码由本机随机生成，保存在 `.runtime/preview/password`。在私密环境查看该文件即可登录。修改密码后以新密码为准。
+2. 点「旅行星球」，拖动地球或选择大连，打开行程后点地图下方的「巡览」。试着改一项安排，选择保存或取消。没有地图凭据时仍可看带编号的本地点位示意图。
+3. 回到首页，打开「问助手」，试「新建下周末的杭州两日游」。检查日期和活动，点应用，再尝试撤销。进入行程可试「把第一项活动推迟半小时」「把护照加入清单」。本地使用真实 DSH 和 MCP 配合模拟模型，只覆盖示例意图。天气和百科示例会访问外部服务。
+4. Ctrl+C 停止预览。重启沿用 `.runtime/preview` 数据。`--port 18927` 可改端口，`--no-assistant` 可跳过 DSH，`--maps` 只读取 `.runtime/maps.env` 允许的变量。预览不会使用线上数据库或根目录的应用凭据。
 
-```bash
-cp .env.example .env
+**请先轮换曾公开的地图凭据。** 当前配置说明已去除真实值。Git 历史仍保留早期版本。见[地图配置与排查](docs/API_KEYS.md)。
+
+## 验证与开发
+
+```sh
+./scripts/preview.sh --check
 ```
 
-Compose 会启动两个容器：
+该命令执行 Ruff、Vue 类型检查、微信小程序与 App 资源包构建、H5 构建、Python 测试、前端单测、临时库初始化和 HTTP 联调。使用新的私有 Unix socket 和一次性数据目录，结束后清理。全量检查需要 DSH 支持的 Node 版本。单独加 `--no-assistant` 会跳过桥接冒烟环节。
 
-- `voyageplanner`：Web 与 API，对外端口默认保持 `25565`
-- `voyageplanner-postgres`：PostgreSQL，只在 Docker 网络 `voyageplanner-shared` 中提供服务，不暴露公网端口
+| 工作 | 入口 |
+| --- | --- |
+| 前端热更新 | 先启动预览，另开终端运行 `npm run dev`，Vite 在 5173 代理到本机 18926。改端口时设置 `VITE_API_TARGET` |
+| H5 发布资源 | `npm run build` 生成 `frontend/dist/build/h5`，Flask 同源提供页面和接口 |
+| 微信开发者工具 | 配置 `frontend/src/manifest.json` 的小程序 AppID 及 `VITE_API_BASE`，运行 `npm run build:mp-weixin`，导入 `frontend/dist/build/mp-weixin` |
+| 手机 App | `npm run build:app` 后在 HBuilderX 导入 `frontend/dist/build/app`，还需真实应用配置和签名 |
+| Python 服务 | `backend/app.py` 注册蓝图。导入会初始化并迁移数据库，使用独立开发库。测试请用上面的检查命令 |
+| 旅行助手 | `bridge/` 独立运行专用 DSH profile，模型凭据只放在桥接进程。缺少配置时仍可手动编辑 |
 
-关键配置：
+主前端位于 `frontend/`，采用 Vue 3、TypeScript、Pinia 和 uni-app。根目录 `src/`、`public/` 和 `legacy:*` 命令保留旧版 React 代码供查阅。新后端使用事件模型，旧页面与新接口不配套。回滚需恢复对应镜像、数据库与上传目录。
 
-```dotenv
-APP_PORT=25565
-POSTGRES_DB=voyageplanner
-POSTGRES_USER=voyageplanner
-POSTGRES_PASSWORD=change-me
-POSTGRES_DATA_DIR=
-POSTGRES_BACKUP_DIR=
-VOYAGEPLANNER_DATA_DIR=
-```
+## 文档导航
 
-本地不填写两个数据目录时，Compose 使用 Docker named volume。NAS 部署应填写宿主机绝对路径，例如：
+| 目的 | 文档 |
+| --- | --- |
+| 接手开发 | [交接入口](AGENTS.md) · [当前进度、验证矩阵和下一步](docs/PROGRESS.md) · [代码与数据流](CONTEXT.md) |
+| 理解业务 | [功能模块和已确认的边界](docs/功能模块设计.md) · [API 与状态码](docs/API.md) |
+| 调整体验 | [前端设计](docs/前端设计.md) · [视觉规范](docs/design-guideline.md) · [设计思路与素材](docs/design-story.md) · [体验验收](design-qa.md) |
+| 配置服务 | [地图](docs/API_KEYS.md) · [助手和 DSH](docs/ASSISTANT.md) · [部署、迁移与回滚手册](docs/DEPLOYMENT.md) |
 
-```dotenv
-POSTGRES_DATA_DIR=/volume/path/voyageplanner/postgres
-VOYAGEPLANNER_DATA_DIR=/volume/path/voyageplanner/app-data
-```
-
-## Docker 启动
-
-```bash
-docker compose config --quiet
-docker compose up -d --build
-docker compose ps
-curl -fsS http://127.0.0.1:25565/api/health
-```
-
-健康接口成功时返回 PostgreSQL 状态：
-
-```json
-{"status":"ok","database":"postgresql"}
-```
-
-不要执行 `docker compose down -v`，也不要删除 NAS 上配置的 PostgreSQL 和应用数据目录。
-
-## SQLite 数据迁移
-
-`scripts/migrate_sqlite_to_postgres.py` 用于一次性迁移旧 SQLite 数据。它会先执行 SQLite 完整性检查，然后清空目标 PostgreSQL 业务表、导入全部数据，并逐表核对记录数。
-
-```bash
-DATABASE_URL='postgresql://user:password@postgres:5432/voyageplanner' \
-python scripts/migrate_sqlite_to_postgres.py \
-  --sqlite /migration/voyageplanner.db \
-  --replace
-```
-
-`--replace` 是强制确认参数。迁移完成前应保留原 SQLite 文件和上传图片归档，以便回滚。
-
-## PostgreSQL Schema v3
-
-后端启动时读取 `schema-v3.sql`，并以 `schema_migrations.version = 3` 作为是否已应用的判断。v3 把住宿、停留、清单负责人、附件和费用拆成独立表，旧接口字段仍由后端兼容输出。
-
-从 v2 数据库升级时，先在 app 容器内运行一次性迁移脚本（脚本默认读取 `/data/migration/migrate_v2_to_v3.py` 和 `/data/migration/schema-v3.sql`）：
-
-```bash
-docker compose exec voyageplanner python /data/migration/migrate_v2_to_v3.py
-```
-
-脚本会创建并校验 `voyageplanner_v3`，不会修改旧库。确认校验通过后，再切换数据库名：
-
-```sql
-ALTER DATABASE voyageplanner RENAME TO voyageplanner_v2_backup;
-ALTER DATABASE voyageplanner_v3 RENAME TO voyageplanner;
-```
-
-切换前先停止 app 容器，切换后再启动；回滚时反向改名，并使用 `voyageplanner-v2-*` 镜像标签。迁移脚本是 v2 → v3 的一次性工具，切换完成后不要再次对 v3 库运行。
-
-## 多应用共享数据库
-
-其他 Docker Compose 项目可以加入现有网络：
-
-```yaml
-networks:
-  voyageplanner-shared:
-    external: true
-```
-
-后台任务通过容器名 `voyageplanner-postgres:5432` 连接，并使用单独的最小权限数据库账号。浏览器端不应直接连接 PostgreSQL。
-
-## 本地开发
-
-先启动 PostgreSQL，再运行后端与 Vite：
-
-```bash
-docker compose up -d postgres
-python -m backend.app
-npm run dev
-```
-
-后端默认监听 `http://127.0.0.1:8080`，Vite 默认监听 `http://localhost:3000` 并代理 `/api`。
-## 本地检查
-
-```bash
-python -m unittest discover -s tests -v
-python -m py_compile backend/app.py backend/database.py scripts/migrate_sqlite_to_postgres.py
-npm run build
-```
-
-## 数据备份
-
-- PostgreSQL：运行 `sh scripts/backup_postgres.sh`，备份写入 `POSTGRES_BACKUP_DIR`
-- 图片：备份 `VOYAGEPLANNER_DATA_DIR/uploads`
-- GitHub 只保存代码，不再保存运行中的数据库文件和上传图片
+仅交付代码和预览。本次未切换线上服务。小程序和 App 完成构建检查，真机和正式发布见进度文档。

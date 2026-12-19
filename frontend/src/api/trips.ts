@@ -1,63 +1,174 @@
-import { request } from '@/api/request'
-
+import { request, type RequestMethod } from '@/api/request'
+export type Role = 'owner' | 'editor' | 'viewer'
+export type Provider = 'amap' | 'google' | 'tencent'
 export type TripStatus = 'planning' | 'upcoming' | 'ongoing' | 'completed' | 'archived'
-export type TripVisibility = 'private' | 'members' | 'link' | 'public'
-
+export interface Member {
+  id: string
+  name: string
+  avatar_color: string
+  role: Role
+  user_id: string
+  state: string
+}
+export interface Stop {
+  name: string
+  address: string
+  city?: string
+  lat?: number | null
+  lng?: number | null
+  provider?: string
+  provider_place_id?: string
+  role?: string
+  terminal?: string
+  platform?: string
+  code?: string
+}
+export interface Expense {
+  id?: string
+  title: string
+  amount: string
+  currency: string
+  exchange_rate?: string
+  spent_date: string
+  category_id?: string
+  category?: string
+  notes?: string
+  item_id?: string
+  item_label?: string
+  base_amount?: string
+}
+export interface Item {
+  overlaps_with?: string
+  id: string
+  title: string
+  description: string
+  type: 'activity' | 'transport' | 'lodging'
+  date: string
+  time: string
+  end_date: string
+  end_time: string
+  timezone: string
+  end_timezone: string
+  status: string
+  sort_order?: number
+  stops: Stop[]
+  details: {
+    mode?: string
+    carrier?: string
+    activity_subtype?: string
+    room_type?: string
+    booking_no?: string
+    guests?: number
+    service_number?: string
+    seat?: string
+    booking_site?: string
+  }
+  expense?: Expense
+  routes: {
+    provider: string
+    geometry: [number, number][]
+    distance_m: number
+    duration_s?: number
+    approximate: boolean
+  }[]
+}
 export interface TripSummary {
   id: string
   slug: string
-  owner_id: string
   title: string
   subtitle: string
   summary: string
+  start_date: string
+  end_date: string
   origin: string
   car: string
   travelers: number
-  start_date: string
-  end_date: string
-  timezone: string
   trip_region: 'domestic' | 'overseas'
-  map_provider: string
-  coord_system: string
+  timezone: string
+  map_provider: Provider
   status: TripStatus
-  visibility: TripVisibility
-  cover_image_url?: string
-  car_image_url?: string
+  role: Role
+  members: Member[]
   node_count: number
   day_count: number
-  center_lat: number
-  center_lng: number
   cities: string[]
+  days_left: number | null
+  total: string
+  revision: number
+  anchor?: [number, number] | null
+  cover_image_url?: string
+  cover_attachment_id?: string
 }
-
-export interface TripDetail extends TripSummary {
-  nodes: Array<Record<string, unknown>>
-  edges: Array<Record<string, unknown>>
-  stays: Array<Record<string, unknown>>
-  lodgings: Array<Record<string, unknown>>
-  routeSegments: Array<Record<string, unknown>>
-}
-
-export interface CreateTripInput {
+export interface ChecklistItem {
+  id: string
   title: string
-  start_date: string
-  end_date: string
-  travelers: number
-  trip_region: 'domestic' | 'overseas'
-  subtitle?: string
-  summary?: string
-  origin?: string
-  car?: string
+  category: string
+  notes: string
+  due_date: string
+  members: { member_id: string; confirmed_at: string | null }[]
+}
+export interface Attachment {
+  id: string
+  kind: string
+  owner_type: string
+  owner_id: string
+  url: string
+  original_name: string
+  size_bytes: number
+  page_count?: number
+  caption?: string
+}
+export interface Category {
+  id: string
+  key?: string
+  name: string
+}
+export interface Bucket {
+  name: string
+  count: number
+  total: string
+  category_id: string
+}
+export interface TripDetail extends TripSummary {
+  itinerary_items: Item[]
+  attachments: Attachment[]
+  checklist: { items: ChecklistItem[] }
+  expenses: {
+    expenses: Expense[]
+    categories: Category[]
+    summary: {
+      total: string
+      item_total: string
+      other_total: string
+      by_category: Bucket[]
+      unclassified: Bucket
+    }
+  }
+}
+export interface MapsConfig {
+  providers: { id: Provider; label: string; can_search: boolean }[]
+  defaults: { domestic: Provider; overseas: Provider }
+  public_keys: Record<string, string>
 }
 
+export function api<T = any>(
+  url: string,
+  method: RequestMethod = 'GET',
+  data?: unknown,
+  timeout?: number,
+) {
+  return request<T>({ url: '/api' + url, method, data, timeout })
+}
+export const path = (slug: string) => '/trips/' + encodeURIComponent(slug)
 export const tripsApi = {
-  list() {
-    return request<TripSummary[]>({ url: '/api/trips' })
-  },
-  detail(slug: string) {
-    return request<TripDetail>({ url: `/api/trips/${encodeURIComponent(slug)}` })
-  },
-  create(input: CreateTripInput) {
-    return request<TripDetail>({ url: '/api/trips', method: 'POST', data: input })
-  },
+  list: () => api<TripSummary[]>('/trips'),
+  detail: (slug: string, since?: number) =>
+    api<TripDetail & { notModified?: boolean }>(
+      path(slug) + '/bundle' + (since ? '?since=' + since : ''),
+    ),
+  create: (data: Partial<TripSummary>, from?: string) =>
+    api<TripSummary>(from ? path(from) + '/copy' : '/trips', 'POST', data),
+  maps: () => api<MapsConfig>('/map-providers'),
+  write: (t: TripSummary, url: string, method: RequestMethod, data: Record<string, unknown> = {}) =>
+    api(path(t.slug) + url, method, { ...data, expected_revision: t.revision }, 120000),
 }

@@ -22,34 +22,43 @@ services:
   voyageplanner:
     build:
       context: .
-      args:
-        VITE_AMAP_JS_API_KEY: ${VITE_AMAP_JS_API_KEY:-}
-        VITE_AMAP_SECURITY_CODE: ${VITE_AMAP_SECURITY_CODE:-}
-        VITE_TENCENT_MAP_KEY: ${TENCENT_MAP_JS_KEY:-}
-        VITE_GOOGLE_MAPS_BROWSER_KEY: ${VITE_GOOGLE_MAPS_BROWSER_KEY:-}
-        VITE_GOOGLE_MAP_ID: ${VITE_GOOGLE_MAP_ID:-}
     container_name: voyageplanner
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
         restart: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/api/health', timeout=4)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
     ports:
-      - "0.0.0.0:${APP_PORT:-25565}:8080"
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-25565}:8080"
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-voyageplanner}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-voyageplanner}
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ${POSTGRES_DB:-voyageplanner}
+      PGUSER: ${POSTGRES_USER:-voyageplanner}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
+      SESSION_DAYS: ${SESSION_DAYS:-30}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-1}
       BOOTSTRAP_USERNAME: ${BOOTSTRAP_USERNAME:-}
       BOOTSTRAP_PASSWORD: ${BOOTSTRAP_PASSWORD:-}
       UPLOAD_DIR: /data/uploads
-      AMAP_WEB_SERVICE_KEY: ${AMAP_WEB_SERVICE_KEY:-}
       TENCENT_MAP_SERVICE_KEY: ${TENCENT_MAP_SERVICE_KEY:-}
       TENCENT_MAP_JS_KEY: ${TENCENT_MAP_JS_KEY:-}
-      DEFAULT_DOMESTIC_MAP_PROVIDER: ${DEFAULT_DOMESTIC_MAP_PROVIDER:-tencent}
+      DEFAULT_DOMESTIC_MAP_PROVIDER: tencent
       GOOGLE_MAPS_API_KEY: ${GOOGLE_MAPS_API_KEY:-}
-      GOOGLE_MAPS_BROWSER_KEY: ${GOOGLE_MAPS_BROWSER_KEY:-}
-      OVERSEAS_GEOCODE_PROVIDER: ${OVERSEAS_GEOCODE_PROVIDER:-google}
+      GOOGLE_MAPS_BROWSER_KEY: ${GOOGLE_MAPS_BROWSER_KEY:-${VITE_GOOGLE_MAPS_BROWSER_KEY:-}}
+      GOOGLE_MAPS_JS_ENABLED: ${GOOGLE_MAPS_JS_ENABLED:-1}
+      DSH_BRIDGE_URL: ${DSH_BRIDGE_URL:-}
+      DSH_BRIDGE_TOKEN: ${DSH_BRIDGE_TOKEN:-}
+      DSH_TIMEOUT: ${DSH_TIMEOUT:-110}
+      BRAVE_SEARCH_API_KEY: ${BRAVE_SEARCH_API_KEY:-}
       HTTP_PROXY: ${HTTP_PROXY:-}
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,postgres}

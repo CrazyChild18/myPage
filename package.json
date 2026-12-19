@@ -4,11 +4,18 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --port=3000 --host=0.0.0.0",
-    "build": "vite build",
-    "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "preview": "./scripts/preview.sh",
+    "check": "./scripts/preview.sh --check",
+    "test": "npm --prefix frontend test",
+    "dev": "npm --prefix frontend run dev:h5",
+    "lint": "npm --prefix frontend run type-check",
+    "build": "npm --prefix frontend run build:h5",
+    "build:mp-weixin": "npm --prefix frontend run build:mp-weixin",
+    "build:app": "npm --prefix frontend run build:app",
+    "legacy:dev": "vite --port=3000 --host=0.0.0.0",
+    "legacy:build": "vite build",
+    "legacy:preview": "vite preview",
+    "legacy:lint": "tsc --noEmit"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

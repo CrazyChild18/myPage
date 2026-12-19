@@ -3,7 +3,6 @@ channels:
   - conda-forge
 dependencies:
   - python=3.12
-  - flask=3.1.1
-  - gunicorn=23.0.0
-  - python-dotenv=1.0.1
-  - psycopg=3.2.9
+  - pip
+  - pip:
+      - -r requirements.txt

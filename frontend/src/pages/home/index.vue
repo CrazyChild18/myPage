@@ -1,591 +1,831 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { onPullDownRefresh, onShow } from '@dcloudio/uni-app'
+import { ref, computed } from 'vue'
+import { onShow, onPullDownRefresh } from '@dcloudio/uni-app'
+import dayjs from 'dayjs'
 import { useAuthStore } from '@/stores/auth'
 import { tripsApi, type TripSummary } from '@/api/trips'
-import { ApiError } from '@/api/request'
-import { mediaUrl } from '@/utils/media'
-import { daysUntil, formatDateRange, greeting, statusLabel, statusTone, tripDays } from '@/utils/format'
-
-const auth = useAuthStore()
-const trips = ref<TripSummary[]>([])
-const loading = ref(true)
-const error = ref('')
-const hello = ref(greeting())
-const filter = ref<'all' | 'planning' | 'completed'>('all')
-
-const filters: Array<{ key: 'all' | 'planning' | 'completed'; label: string }> = [
-  { key: 'all', label: '全部' },
-  { key: 'planning', label: '计划中' },
-  { key: 'completed', label: '已完成' },
-]
-
-const visibleTrips = computed(() => {
-  if (filter.value === 'all') return trips.value
-  if (filter.value === 'completed') return trips.value.filter((trip) => trip.status === 'completed')
-  return trips.value.filter((trip) => trip.status === 'planning' || trip.status === 'upcoming' || trip.status === 'ongoing')
-})
-
-const heroTrip = computed(() => {
-  const active = trips.value.filter((trip) => ['planning', 'upcoming', 'ongoing'].includes(trip.status))
-  const upcoming = active
-    .filter((trip) => trip.start_date && (daysUntil(trip.start_date) ?? -1) >= 0)
-    .sort((a, b) => a.start_date.localeCompare(b.start_date))
-  return upcoming[0] || active[0] || null
-})
-
-const heroCover = computed(() => mediaUrl(heroTrip.value?.cover_image_url || heroTrip.value?.car_image_url))
-const heroCountdown = computed(() => {
-  const trip = heroTrip.value
-  if (!trip) return ''
-  if (trip.status === 'ongoing') return '正在路上'
-  const days = daysUntil(trip.start_date)
-  if (days === null) return ''
-  if (days === 0) return '今天出发'
-  if (days > 0) return `还有 ${days} 天`
-  return '已出发'
-})
-const heroStyle = computed(() => {
-  if (!heroCover.value) return ''
-  return `background-image: linear-gradient(180deg, rgba(31,42,46,0.08), rgba(31,42,46,0.72)), url('${heroCover.value}')`
-})
-
-function tripMeta(trip: TripSummary): string {
-  const parts = [formatDateRange(trip.start_date, trip.end_date)]
-  const days = tripDays(trip.start_date, trip.end_date)
-  if (days) parts.push(`${days} 天`)
-  if (trip.cities?.length) parts.push(trip.cities.slice(0, 2).join(' · '))
-  return parts.join(' · ')
-}
-
-async function loadTrips() {
-  loading.value = true
-  error.value = ''
-  try {
-    trips.value = await tripsApi.list()
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 401) {
-      await auth.logout()
-      uni.reLaunch({ url: '/pages/login/index' })
-      return
-    }
-    error.value = err instanceof Error ? err.message : '加载失败'
-  } finally {
-    loading.value = false
+import { cover, open, login, message, toast, confirm } from '@/utils/ui'
+import { formatDateRange, statusLabel } from '@/utils/format'
+import VoyageIcon from '@/components/VoyageIcon.vue'
+import Assistant from '@/components/Assistant.vue'
+import Topbar from '@/components/Topbar.vue'
+// #ifdef H5
+import Atlas from '@/components/Atlas.vue'
+const atlas = ref(false)
+// #endif
+// #ifndef H5
+import { headers } from '@/api/request'
+const temp = ref<Record<string, string>>({})
+function loadCovers(items: TripSummary[]) {
+  for (const t of items) {
+    if (!t.cover_image_url?.startsWith('/uploads/')) continue
+    const url = cover(t)
+    if (temp.value[url]) continue
+    uni.downloadFile({
+      url,
+      header: headers(),
+      success: (r) => {
+        if (r.statusCode === 200) temp.value[url] = r.tempFilePath
+      },
+    })
   }
 }
-
-onShow(async () => {
-  hello.value = greeting()
+// #endif
+function photo(t: TripSummary) {
+  // #ifndef H5
+  if (t.cover_image_url?.startsWith('/uploads/'))
+    return temp.value[cover(t)] || cover({ ...t, cover_image_url: '' })
+  // #endif
+  return cover(t)
+}
+const auth = useAuthStore()
+const assistant = ref<InstanceType<typeof Assistant>>()
+const trips = ref<TripSummary[]>([]),
+  loading = ref(true),
+  error = ref(''),
+  q = ref(''),
+  filter = ref('all'),
+  sort = ref(0)
+const filters = ['all', 'planning', 'upcoming', 'ongoing', 'completed', 'archived']
+const sorts = ['推荐排序', '出发日期最近', '出发日期最早', '按名称排序']
+const when = (t: TripSummary) => t.start_date || '9999'
+const rank = (t: TripSummary) =>
+  t.status === 'ongoing'
+    ? 0
+    : t.status === 'archived'
+      ? 4
+      : t.status === 'completed'
+        ? 3
+        : t.start_date
+          ? 1
+          : 2
+const ranked = computed(() =>
+  [...trips.value].sort(
+    (a, b) => rank(a) - rank(b) || (rank(a) === 3 ? -1 : 1) * when(a).localeCompare(when(b)),
+  ),
+)
+const hero = computed(() => ranked.value.find((t) => t.status !== 'archived'))
+const count = (key: string) => trips.value.filter((t) => key === 'all' || t.status === key).length
+const visible = computed(() => {
+  const items = ranked.value.filter(
+    (t) =>
+      (filter.value === 'all' || filter.value === t.status) &&
+      [t.title, t.origin, ...t.cities].join(' ').toLowerCase().includes(q.value.trim().toLowerCase()),
+  )
+  if (sort.value === 0)
+    return !q.value.trim() && filter.value === 'all'
+      ? items.filter((t) => t.id !== hero.value?.id)
+      : items
+  return items.sort((a, b) =>
+    sort.value === 3
+      ? a.title.localeCompare(b.title, 'zh')
+      : (sort.value === 2 ? 1 : -1) * when(a).localeCompare(when(b)),
+  )
+})
+async function load() {
   await auth.restore()
   if (!auth.isLoggedIn) {
-    uni.reLaunch({ url: '/pages/login/index' })
+    login()
     return
   }
-  await loadTrips()
-})
-
-onPullDownRefresh(async () => {
-  await loadTrips()
-  uni.stopPullDownRefresh()
-})
-
-function openTrip(trip: TripSummary) {
-  uni.navigateTo({ url: `/pages-trip/workspace?slug=${encodeURIComponent(trip.slug)}` })
+  try {
+    trips.value = await tripsApi.list()
+    error.value = ''
+    // #ifndef H5
+    loadCovers(trips.value)
+    // #endif
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    loading.value = false
+    uni.stopPullDownRefresh()
+  }
 }
-
-function newTrip() {
-  uni.navigateTo({ url: '/pages-trip/new' })
+onShow(load)
+onPullDownRefresh(load)
+function visit(t: TripSummary) {
+  // #ifdef H5
+  atlas.value = false
+  // #endif
+  open('workspace', t.slug)
 }
-
-function goProfile() {
-  uni.switchTab({ url: '/pages/profile/index' })
+const shortDate = (s: string) => (s ? dayjs(s).format('MM.DD') : '待定')
+function more(t: TripSummary) {
+  const options = ['复制行程', '查看费用']
+  if (t.role === 'owner') options.push(t.status === 'archived' ? '取消归档' : '归档行程', '行程设置')
+  uni.showActionSheet({
+    itemList: options,
+    success: async ({ tapIndex }) => {
+      if (tapIndex === 0) open('new', t.slug)
+      if (tapIndex === 1) open('details', t.slug)
+      if (tapIndex === 3) open('settings', t.slug)
+      if (tapIndex === 2 && (await confirm(options[2], t.title))) {
+        try {
+          const fresh = await tripsApi.detail(t.slug)
+          await tripsApi.write(fresh, '', 'PUT', {
+            status: t.status === 'archived' ? 'planning' : 'archived',
+          })
+          load()
+        } catch (e) {
+          toast(e)
+        }
+      }
+    },
+  })
 }
-
-function setFilter(key: 'all' | 'planning' | 'completed') {
-  filter.value = key
+function showAll() {
+  filter.value = 'all'
+  q.value = ''
 }
 </script>
-
 <template>
-  <view class="page home-page">
-    <view class="page-inner">
-      <view class="topbar">
-        <view>
-          <text class="topbar-hello">{{ hello }}，{{ auth.displayName || '旅行者' }}</text>
-          <text class="topbar-title vp-title">我的旅行</text>
+  <view>
+    <Topbar @ask="assistant?.show()" />
+    <view class="container dashboard">
+      <view class="spread title-row">
+        <view class="row">
+          <text class="page-title serif">我的行程</text>
+          <text v-if="trips.length" class="count">{{ trips.length }}</text>
         </view>
-        <view class="topbar-avatar" @click="goProfile">
-          <text>{{ (auth.displayName || '旅').slice(0, 1) }}</text>
-        </view>
-      </view>
-
-      <view v-if="loading" class="hero hero--loading">
-        <view class="skeleton skeleton--kicker" />
-        <view class="skeleton skeleton--title" />
-        <view class="skeleton skeleton--line" />
-      </view>
-
-      <view v-else-if="heroTrip" class="hero" :style="heroStyle" @click="openTrip(heroTrip)">
-        <view class="hero-top">
-          <text class="hero-kicker">下一次出发</text>
-          <text class="hero-countdown">{{ heroCountdown }}</text>
-        </view>
-        <view class="hero-body">
-          <text class="hero-title vp-title">{{ heroTrip.title }}</text>
-          <text class="hero-meta">{{ tripMeta(heroTrip) }}</text>
-          <view class="hero-foot">
-            <text>{{ heroTrip.node_count }} 个目的地</text>
-            <text class="hero-link">进入行程 →</text>
-          </view>
-        </view>
-      </view>
-
-      <view v-else-if="!loading" class="hero hero--empty">
-        <text class="hero-kicker">还没有下一段旅程</text>
-        <text class="hero-title vp-title">从一个想去的地方开始</text>
-        <button class="vp-btn hero-empty-btn" @click="newTrip">新建旅行</button>
-      </view>
-
-      <view v-if="error" class="error-bar">
-        <text>{{ error }}</text>
-        <text class="error-retry" @click="loadTrips">重试</text>
-      </view>
-
-      <view class="section-head">
-        <text class="section-title">全部行程</text>
-        <view class="filters">
-          <text
-            v-for="item in filters"
-            :key="item.key"
-            class="filter"
-            :class="{ 'filter--active': filter === item.key }"
-            @click="setFilter(item.key)"
+        <view class="row">
+          <!-- #ifdef H5 -->
+          <button
+            v-if="trips.length"
+            class="outline atlas-btn"
+            aria-label="旅行星球"
+            @tap="atlas = true"
           >
-            {{ item.label }}
-          </text>
+            <VoyageIcon name="globe" :size="19" />
+            <text class="desktop">旅行星球</text>
+          </button>
+          <!-- #endif -->
+          <button class="primary add" @tap="open('new')">
+            <VoyageIcon name="plus" :size="19" />
+            新建旅行
+          </button>
         </view>
       </view>
-
-      <view v-if="loading" class="trip-list">
-        <view v-for="n in 2" :key="n" class="vp-card trip-card trip-card--loading">
-          <view class="skeleton skeleton--cover" />
-          <view class="trip-card-main">
-            <view class="skeleton skeleton--title" />
-            <view class="skeleton skeleton--line" />
+      <view v-if="error" class="error spread">
+        {{ error }}
+        <button class="mini outline" @tap="load">重试</button>
+      </view>
+      <view v-else-if="loading" class="empty">正在整理行程…</view>
+      <view v-else-if="!trips.length" class="empty-start">
+        <view class="serif heading">第一站，想去哪里？</view>
+        <view>为下一次出发选个日期，再慢慢填上沿途的安排。</view>
+        <button class="outline" @tap="open('new')">
+          创建第一趟旅行
+          <VoyageIcon name="arrow-right" />
+        </button>
+      </view>
+      <view
+        v-if="hero && !q.trim() && filter === 'all' && sort === 0"
+        class="ticket click"
+        @tap="visit(hero)"
+      >
+        <view class="photo">
+          <image mode="aspectFill" class="fill" :src="photo(hero)" />
+          <view class="shade fill" />
+          <view class="copy">
+            <view class="eyebrow">
+              <VoyageIcon name="plane" :size="17" />
+              {{
+                hero.status === 'completed'
+                  ? '最近的旅行'
+                  : hero.status === 'ongoing'
+                    ? '正在旅行'
+                    : '下一趟旅行'
+              }}
+              <text class="rule" />
+            </view>
+            <view class="hero-title serif">{{ hero.title }}</view>
+            <view class="meta row wrap">
+              <view class="line">
+                <VoyageIcon name="calendar-days" :size="16" />
+                {{ formatDateRange(hero.start_date, hero.end_date) }}
+              </view>
+              <text>·</text>
+              <text>{{ hero.day_count }} 天</text>
+              <view v-if="hero.origin" class="line desktop">
+                <VoyageIcon name="map-pin" :size="16" />
+                {{ hero.origin }}出发
+              </view>
+            </view>
+            <view class="bottom row">
+              <button class="enter" @tap.stop="visit(hero)">
+                打开行程
+                <VoyageIcon name="arrow-right" :size="16" />
+              </button>
+              <view class="avatars">
+                <view
+                  v-for="m in hero.members.slice(0, 4)"
+                  :key="m.id"
+                  class="avatar"
+                  :style="{ background: m.avatar_color }"
+                >
+                  {{ m.name.slice(-1) }}
+                </view>
+              </view>
+              <text>{{ hero.travelers }} 人同行</text>
+              <text class="desktop sep" />
+              <text class="desktop">{{ hero.node_count }} 项安排</text>
+            </view>
           </view>
         </view>
+        <view class="stub">
+          <view class="stub-top spread">
+            <text>
+              {{
+                hero.status === 'completed'
+                  ? '旅行时长'
+                  : hero.status === 'ongoing'
+                    ? '旅行第'
+                    : '距离出发'
+              }}
+            </text>
+            <VoyageIcon name="plane" :size="20" />
+          </view>
+          <view class="number">
+            {{
+              hero.status === 'completed'
+                ? hero.day_count
+                : hero.status === 'ongoing'
+                  ? 1 - Number(hero.days_left)
+                  : (hero.days_left ?? '—')
+            }}
+            <text>天</text>
+          </view>
+          <view class="dates spread">
+            <view>
+              出发
+              <text>{{ shortDate(hero.start_date) }}</text>
+            </view>
+            <view>
+              返回
+              <text>{{ shortDate(hero.end_date) }}</text>
+            </view>
+          </view>
+          <view class="barcode" />
+        </view>
       </view>
-
-      <view v-else-if="visibleTrips.length" class="trip-list">
+      <view v-if="trips.length" class="spread toolbar">
+        <scroll-view scroll-x class="filters" :show-scrollbar="false">
+          <button
+            v-for="key in filters"
+            :key="key"
+            :class="{ selected: filter === key }"
+            @tap="filter = key"
+          >
+            {{ key === 'all' ? '全部' : statusLabel(key) }}
+            <text v-if="count(key)">{{ count(key) }}</text>
+          </button>
+        </scroll-view>
+        <view class="row tools">
+          <view class="field row search">
+            <VoyageIcon name="search" :size="16" />
+            <input v-model="q" placeholder="搜索旅行或城市" confirm-type="search" />
+            <view v-if="q" class="click" @tap="q = ''"><VoyageIcon name="x" :size="16" /></view>
+          </view>
+          <picker :range="sorts" :value="sort" @change="sort = Number($event.detail.value)">
+            <button class="outline">
+              <VoyageIcon name="arrow-up-down" :size="15" />
+              {{ sorts[sort] }}
+            </button>
+          </picker>
+        </view>
+      </view>
+      <view v-if="trips.length && !visible.length && (q.trim() || filter !== 'all')" class="empty">
+        <text>没有符合条件的旅行</text>
+        <button class="outline" @tap="showAll">清除筛选</button>
+      </view>
+      <view class="cards">
         <view
-          v-for="trip in visibleTrips"
-          :key="trip.slug"
-          class="vp-card trip-card"
-          @click="openTrip(trip)"
+          v-for="trip in visible"
+          :key="trip.id"
+          class="trip-card click"
+          tabindex="0"
+          role="link"
+          @keydown.enter.self="visit(trip)"
+          @tap="visit(trip)"
         >
-          <image
-            v-if="trip.cover_image_url || trip.car_image_url"
-            class="trip-cover"
-            :src="mediaUrl(trip.cover_image_url || trip.car_image_url)"
-            mode="aspectFill"
-          />
-          <view v-else class="trip-cover trip-cover--placeholder">
-            <text>{{ trip.cities?.[0] || '旅' }}</text>
-          </view>
-          <view class="trip-card-main">
-            <view class="trip-card-top">
-              <text class="trip-title vp-title">{{ trip.title }}</text>
-              <text class="trip-chip" :class="`trip-chip--${statusTone(trip.status)}`">{{ statusLabel(trip.status) }}</text>
+          <view class="card-image">
+            <image mode="aspectFill" :src="photo(trip)" class="fill" lazy-load />
+            <view class="spread card-actions">
+              <text :class="['tag', 'state', trip.status]">{{ statusLabel(trip.status) }}</text>
+              <button class="icon-btn menu" aria-label="行程操作" @tap.stop="more(trip)">
+                <VoyageIcon name="ellipsis" :size="19" />
+              </button>
             </view>
-            <text class="trip-meta">{{ tripMeta(trip) }}</text>
-            <view class="trip-card-foot">
-              <text>{{ trip.node_count }} 个目的地</text>
-              <text v-if="trip.travelers > 1">{{ trip.travelers }} 人</text>
+          </view>
+          <view class="card-body">
+            <view class="spread">
+              <text class="card-title truncate">{{ trip.title }}</text>
+              <VoyageIcon name="arrow-up-right" :size="18" color="#819189" />
+            </view>
+            <view class="small row">
+              <text>{{ formatDateRange(trip.start_date, trip.end_date) }}</text>
+              <text>·</text>
+              <text>{{ trip.day_count }} 天</text>
+              <view class="grow" />
+              <view class="line">
+                <VoyageIcon name="users" :size="14" />
+                {{ trip.travelers }} 人
+              </view>
             </view>
           </view>
         </view>
       </view>
-
-      <view v-else class="empty">
-        <text class="empty-mark">✦</text>
-        <text class="empty-title">这里还空着</text>
-        <text class="empty-text">新建一段旅行，把想去的地方放进来。</text>
-        <button class="vp-btn" @click="newTrip">新建旅行</button>
-      </view>
-
-      <view class="fab" @click="newTrip">＋</view>
     </view>
+    <!-- #ifdef H5 -->
+    <Atlas v-if="atlas && ranked.length" :trips="ranked" @visit="visit" @close="atlas = false" />
+    <!-- #endif -->
+    <Assistant ref="assistant" @refresh="load" />
   </view>
 </template>
-
-<style lang="scss" scoped>
-.home-page {
-  padding-bottom: 80rpx;
+<style scoped lang="scss">
+.dashboard {
+  padding: 35px 0 118px;
 }
-
-.topbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  margin-bottom: 30rpx;
+.title-row {
+  margin-bottom: 24px;
 }
-
-.topbar-hello {
-  display: block;
-  color: $vp-muted;
-  font-size: 24rpx;
+.page-title {
+  font-size: 38px;
+  letter-spacing: 1px;
+  line-height: 1.4;
 }
-
-.topbar-title {
-  display: block;
-  margin-top: 6rpx;
-  font-size: 50rpx;
-  line-height: 1.1;
+.count {
+  font-size: 14px;
+  color: #637369;
+  background: #e9ede8;
+  padding: 2px 10px;
+  border-radius: 30px;
 }
-
-.topbar-avatar {
-  width: 76rpx;
-  height: 76rpx;
-  border-radius: 50%;
-  background: $vp-moss;
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 30rpx;
-  font-weight: 700;
-  box-shadow: $vp-shadow;
+.atlas-btn {
+  height: 46px;
+  color: var(--teal);
 }
-
-.hero {
+.add {
+  height: 46px;
+  padding: 0 19px;
+}
+.ticket {
   position: relative;
-  min-height: 420rpx;
-  padding: 36rpx;
-  border-radius: 30rpx;
+  display: flex;
+  border-radius: 21px;
   overflow: hidden;
+  box-shadow: 0 10px 24px #1230260b;
+}
+.photo {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+  background: #163f38;
+}
+.fill {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.shade {
+  background:
+    linear-gradient(90deg, rgba(9, 29, 28, 0.77), rgba(8, 27, 24, 0.42) 43%, rgba(8, 20, 20, 0.02) 88%),
+    linear-gradient(0deg, rgba(8, 21, 20, 0.34), transparent 65%);
+}
+.copy {
+  position: relative;
+  padding: 37px 44px;
+  color: white;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  background-color: $vp-moss;
-  background-size: cover;
-  background-position: center;
-  color: #fff;
-  box-shadow: $vp-shadow;
+  justify-content: center;
+  height: 100%;
 }
-
-.hero--loading {
-  background: $vp-paper-deep;
-  color: transparent;
-}
-
-.hero--empty {
-  background: linear-gradient(135deg, $vp-moss, $vp-moss-dark);
-}
-
-.hero-top {
+.eyebrow {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 10px;
+  letter-spacing: 2px;
+  font-size: 14px;
+  color: #f4fff7;
+  font-weight: 550;
 }
-
-.hero-kicker {
-  font-size: 22rpx;
-  letter-spacing: 3rpx;
-  opacity: 0.9;
+.rule {
+  height: 1px;
+  width: 42px;
+  background: #ffffff8a;
 }
-
-.hero-countdown {
-  padding: 8rpx 18rpx;
-  border-radius: 999rpx;
-  background: rgba(255, 255, 255, 0.18);
-  font-size: 22rpx;
-}
-
-.hero-body {
-  margin-top: 90rpx;
-}
-
 .hero-title {
-  display: block;
-  font-size: 54rpx;
-  line-height: 1.2;
+  margin: 21px 0 12px;
+  font-size: clamp(32px, 3.4vw, 50px);
+  line-height: 1.35;
+  text-shadow: 0 2px 7px #16292320;
 }
-
-.hero-meta {
-  display: block;
-  margin-top: 16rpx;
-  font-size: 24rpx;
-  opacity: 0.9;
+.meta,
+.bottom {
+  font-size: 14px;
 }
-
-.hero-foot {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-top: 28rpx;
-  font-size: 24rpx;
+.meta {
+  gap: 11px;
+  color: #fafdfb;
 }
-
-.hero-link {
-  font-weight: 600;
+.meta .desktop {
+  margin-left: 9px;
 }
-
-.hero-empty-btn {
-  margin-top: 36rpx;
-  background: #fff;
-  color: $vp-moss;
-  align-self: flex-start;
+.bottom {
+  margin-top: 33px;
+  gap: 9px;
 }
-
-.section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 44rpx 0 22rpx;
+.enter {
+  background: white;
+  color: #173d33;
+  margin-right: 14px;
+  height: 43px;
+  padding: 0 18px;
+  gap: 16px;
 }
-
-.section-title {
-  font-size: 30rpx;
-  font-weight: 700;
+.sep {
+  height: 14px;
+  width: 1px;
+  background: #ffffff77;
+  margin: 0 6px;
 }
-
-.filters {
-  display: flex;
-  gap: 8rpx;
-}
-
-.filter {
-  padding: 8rpx 18rpx;
-  border-radius: 999rpx;
-  color: $vp-muted;
-  font-size: 22rpx;
-}
-
-.filter--active {
-  background: $vp-moss;
-  color: #fff;
-}
-
-.trip-list {
+.stub {
+  position: relative;
+  flex: none;
+  width: 24%;
+  min-width: 236px;
+  padding: 32px 3%;
+  background: #d7ecdf;
+  color: #164c3d;
   display: flex;
   flex-direction: column;
-  gap: 20rpx;
-}
-
-.trip-card {
-  display: flex;
-  overflow: hidden;
-}
-
-.trip-cover {
-  width: 220rpx;
-  height: 180rpx;
-  flex-shrink: 0;
-  background: $vp-paper-deep;
-}
-
-.trip-cover--placeholder {
-  display: flex;
-  align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, $vp-paper-deep, $vp-line);
-  color: $vp-moss;
-  font-size: 48rpx;
-  font-family: 'Songti SC', serif;
 }
-
-.trip-card-main {
-  flex: 1;
-  min-width: 0;
-  padding: 22rpx 24rpx;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-}
-
-.trip-card-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12rpx;
-}
-
-.trip-title {
-  font-size: 32rpx;
-  line-height: 1.3;
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.trip-chip {
-  flex-shrink: 0;
-  padding: 4rpx 12rpx;
-  border-radius: 999rpx;
-  font-size: 20rpx;
-  background: $vp-paper-deep;
-  color: $vp-muted;
-}
-
-.trip-chip--sun {
-  background: rgba(232, 184, 74, 0.2);
-  color: #8a6413;
-}
-
-.trip-chip--terracotta {
-  background: rgba(201, 107, 74, 0.16);
-  color: $vp-terracotta;
-}
-
-.trip-chip--moss {
-  background: rgba(91, 111, 78, 0.16);
-  color: $vp-moss-dark;
-}
-
-.trip-meta {
-  margin-top: 8rpx;
-  color: $vp-muted;
-  font-size: 22rpx;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.trip-card-foot {
-  display: flex;
-  gap: 18rpx;
-  color: $vp-muted;
-  font-size: 22rpx;
-  margin-top: 12rpx;
-}
-
-.trip-card--loading {
-  height: 180rpx;
-}
-
-.skeleton {
-  border-radius: 999rpx;
-  background: linear-gradient(90deg, rgba(216, 205, 184, 0.45), rgba(216, 205, 184, 0.8), rgba(216, 205, 184, 0.45));
-  background-size: 200% 100%;
-  animation: shimmer 1.4s infinite linear;
-}
-
-.skeleton--kicker {
-  width: 180rpx;
-  height: 24rpx;
-}
-
-.skeleton--title {
-  width: 60%;
-  height: 36rpx;
-  margin-top: 20rpx;
-}
-
-.skeleton--line {
-  width: 40%;
-  height: 24rpx;
-  margin-top: 18rpx;
-}
-
-.skeleton--cover {
-  width: 220rpx;
-  height: 180rpx;
-  border-radius: 0;
-}
-
-@keyframes shimmer {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
-}
-
-.error-bar {
-  margin-top: 24rpx;
-  padding: 18rpx 22rpx;
-  border-radius: 16rpx;
-  background: rgba(177, 74, 58, 0.1);
-  color: $vp-danger;
-  display: flex;
-  justify-content: space-between;
-  font-size: 24rpx;
-}
-
-.error-retry {
-  font-weight: 700;
-}
-
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 80rpx 0;
-  text-align: center;
-}
-
-.empty-mark {
-  font-size: 56rpx;
-  color: $vp-sun;
-}
-
-.empty-title {
-  margin-top: 16rpx;
-  font-size: 32rpx;
-  font-weight: 700;
-}
-
-.empty-text {
-  margin: 10rpx 0 28rpx;
-  color: $vp-muted;
-  font-size: 24rpx;
-}
-
-.fab {
-  position: fixed;
-  right: 32rpx;
-  bottom: 140rpx;
-  width: 96rpx;
-  height: 96rpx;
+.stub:before,
+.stub:after {
+  content: '';
+  position: absolute;
+  left: -13px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
-  background: $vp-terracotta;
-  color: #fff;
-  font-size: 54rpx;
-  line-height: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 12rpx 30rpx rgba(201, 107, 74, 0.35);
-  z-index: 5;
+  background: var(--bg);
+  z-index: 1;
 }
-
-@media (min-width: 1024px) {
-  .topbar-title {
-    font-size: 40rpx;
+.stub:before {
+  top: -13px;
+}
+.stub:after {
+  bottom: -13px;
+}
+.stub-top:before {
+  content: '';
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  left: 0;
+  border-left: 2px dashed #6d9988aa;
+}
+.stub-top {
+  font-size: 14px;
+  letter-spacing: 2px;
+  font-weight: 550;
+}
+.number {
+  font-family: Georgia, serif;
+  line-height: 1.1;
+  font-size: 76px;
+  letter-spacing: -3px;
+  margin: 5px 0 15px;
+}
+.number text {
+  font: 15px sans-serif;
+  margin-left: 12px;
+}
+.dates {
+  font-size: 12px;
+  color: #4e7166;
+}
+.dates text {
+  display: block;
+  font-size: 20px;
+  font-weight: 600;
+  color: #183f33;
+  line-height: 1.2;
+  margin-top: 3px;
+}
+.barcode {
+  margin-top: 24px;
+  height: 32px;
+  background: repeating-linear-gradient(
+    90deg,
+    #234f42 0 2px,
+    transparent 2px 4px,
+    #234f42 4px 5px,
+    transparent 5px 8px,
+    #234f42 8px 12px,
+    transparent 12px 15px,
+    #234f42 15px 16px,
+    transparent 16px 18px,
+    #234f42 18px 21px,
+    transparent 21px 24px,
+    #234f42 24px 25px,
+    transparent 25px 26px,
+    #234f42 26px 28px,
+    transparent 28px 32px
+  );
+  opacity: 0.84;
+}
+.toolbar {
+  margin: 33px 0 20px;
+  gap: 24px;
+}
+.filters {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+.filters button {
+  border-radius: 30px;
+  color: var(--soft);
+  gap: 6px;
+  height: 38px;
+  padding: 0 14px;
+  font-weight: 500;
+}
+.filters text {
+  font-size: 12px;
+  opacity: 0.8;
+}
+.filters .selected,
+.filters .selected:hover {
+  background: #1b3c31;
+  color: white;
+}
+.search {
+  width: 215px;
+  color: var(--soft);
+}
+.search input {
+  color: var(--ink);
+}
+.tools button,
+.search {
+  border-radius: 11px;
+  height: 41px;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 23px;
+}
+.trip-card {
+  background: white;
+  border-radius: 17px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  transition:
+    box-shadow 0.2s,
+    transform 0.2s;
+}
+.card-image {
+  height: clamp(150px, 13.5vw, 195px);
+  position: relative;
+  background: #cbded7;
+}
+.card-actions {
+  position: relative;
+  padding: 15px;
+}
+.menu {
+  width: 32px;
+  height: 32px;
+  background: #fffc;
+}
+.state {
+  color: #314c40;
+  background: #fffffff0;
+}
+.upcoming {
+  background: #fdf2d5;
+  color: #834e17;
+}
+.ongoing {
+  color: white;
+  background: var(--teal);
+}
+.completed {
+  background: #e3f6e9;
+  color: #176146;
+}
+.card-body {
+  padding: 17px 20px 20px;
+}
+.card-title {
+  font-size: 19px;
+  font-weight: 650;
+}
+.card-body .small {
+  margin-top: 7px;
+  gap: 8px;
+}
+.empty-start {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 15px;
+  padding: 52px 32px;
+  border-radius: 20px;
+  color: white;
+  background:
+    linear-gradient(90deg, #19352ec9, #19352e22),
+    url('../../static/alps.jpg') center/cover;
+}
+.empty-start button {
+  color: var(--teal);
+}
+@media (hover: hover) {
+  .trip-card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 10px 30px #092f2111;
   }
-
-  .hero {
-    min-height: 300px;
-    padding: 40px;
-  }
-
-  .hero-title {
-    font-size: 44px;
-  }
-
-  .trip-list {
-    display: grid;
+}
+@media (max-width: 1050px) {
+  .cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 20px;
   }
-
-  .fab {
-    right: 48px;
-    bottom: 48px;
+  .toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .filters {
+    flex: auto;
+    width: 100%;
+  }
+  .search {
+    flex: 1;
+  }
+  .tools {
+    width: 100%;
+  }
+}
+@media (max-width: 700px) {
+  .dashboard {
+    padding-top: 22px;
+  }
+  .title-row {
+    margin-bottom: 18px;
+  }
+  .page-title {
+    font-size: 28px;
+  }
+  .count {
+    font-size: 12px;
+  }
+  .atlas-btn {
+    padding: 0;
+    width: 40px;
+    height: 40px;
+  }
+  .add {
+    height: 40px;
+    padding: 0 13px;
+  }
+  .ticket {
+    display: block;
+    border-radius: 17px;
+  }
+  .copy {
+    padding: 23px 19px;
+    min-height: 224px;
+  }
+  .eyebrow {
+    font-size: 12px;
+  }
+  .hero-title {
+    font-size: 27px;
+    margin: 18px 0 9px;
+  }
+  .bottom {
+    margin-top: 24px;
+    font-size: 12px;
+    gap: 6px;
+  }
+  .enter {
+    height: 38px;
+    padding: 0 12px;
+    font-size: 13px;
+    gap: 7px;
+    margin-right: 3px;
+  }
+  .meta {
+    font-size: 12px;
+    gap: 7px;
+  }
+  .stub {
+    width: 100%;
+    flex-direction: row;
+    padding: 14px 20px;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 9px;
+  }
+  .stub:before,
+  .stub:after {
+    width: 20px;
+    height: 20px;
+    top: -10px;
+    bottom: auto;
+  }
+  .stub:before {
+    left: -10px;
+  }
+  .stub:after {
+    left: auto;
+    right: -10px;
+  }
+  .stub-top {
+    font-size: 12px;
+    letter-spacing: 0;
+  }
+  .stub-top:before {
+    left: 12px;
+    right: 12px;
+    top: 0;
+    bottom: auto;
+    border: 0;
+    border-top: 2px dashed #8dae9f;
+  }
+  .stub-top > view,
+  .dates {
+    display: none;
+  }
+  .number {
+    font-size: 32px;
+    margin: 0;
+    letter-spacing: 0;
+  }
+  .number text {
+    font-size: 12px;
+    margin-left: 4px;
+  }
+  .barcode {
+    margin: 0 0 0 auto;
+    height: 26px;
+    width: 30%;
+  }
+  .toolbar {
+    margin: 21px 0 16px;
+  }
+  .filters button {
+    padding: 0 9px;
+    height: 35px;
+    font-size: 13px;
+  }
+  .tools button,
+  .search {
+    font-size: 13px;
+    height: 39px;
+  }
+  .cards {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .card-image {
+    height: 165px;
+  }
+  .card-body {
+    padding: 14px 16px 16px;
+  }
+  .card-title {
+    font-size: 17px;
+  }
+  .search {
+    width: 0;
+  }
+}
+@media (max-width: 350px) {
+  .page-title {
+    font-size: 24px;
+    white-space: nowrap;
+  }
+  .title-row,
+  .title-row .row {
+    gap: 6px;
+  }
+  .add {
+    padding: 0 10px;
+    gap: 4px;
+  }
+  .hero-title {
+    font-size: 24px;
+  }
+  .count {
+    display: none;
   }
 }
 </style>

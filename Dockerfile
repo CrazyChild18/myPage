@@ -1,31 +1,23 @@
-FROM node:22-alpine AS frontend
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci
-COPY . .
-ARG VITE_AMAP_JS_API_KEY=
-ARG VITE_AMAP_SECURITY_CODE=
-ARG VITE_TENCENT_MAP_KEY=
-ARG VITE_GOOGLE_MAPS_BROWSER_KEY=
-ARG VITE_GOOGLE_MAP_ID=
-ENV VITE_AMAP_JS_API_KEY=$VITE_AMAP_JS_API_KEY
-ENV VITE_AMAP_SECURITY_CODE=$VITE_AMAP_SECURITY_CODE
-ENV VITE_TENCENT_MAP_KEY=$VITE_TENCENT_MAP_KEY
-ENV VITE_GOOGLE_MAPS_BROWSER_KEY=$VITE_GOOGLE_MAPS_BROWSER_KEY
-ENV VITE_GOOGLE_MAP_ID=$VITE_GOOGLE_MAP_ID
-RUN npm run build
+FROM node:24-bookworm-slim AS ui
+WORKDIR /build
+COPY frontend/package*.json ./
+RUN npm ci --no-fund --no-audit
+COPY frontend/ ./
+RUN npm run type-check && npm run build:h5
 
 FROM python:3.12-slim
 WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHON_DOTENV_DISABLED=1 \
+    UPLOAD_DIR=/data/uploads DIST_DIR=/app/dist PORT=8080
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend ./backend
+COPY bridge/*.py ./bridge/
+COPY bridge/profile ./bridge/profile/
 COPY scripts ./scripts
 COPY schema-v*.sql ./
-COPY --from=frontend /app/dist ./dist
+COPY --from=ui /build/dist/build/h5 ./dist
 RUN chmod +x ./scripts/docker-entrypoint.sh
-ENV UPLOAD_DIR=/data/uploads
-ENV PORT=8080
 EXPOSE 8080
 ENTRYPOINT ["./scripts/docker-entrypoint.sh"]
-CMD ["gunicorn", "--workers", "2", "--threads", "4", "--bind", "0.0.0.0:8080", "backend.app:app"]
+CMD ["gunicorn", "--workers", "2", "--threads", "4", "--timeout", "180", "--bind", "0.0.0.0:8080", "backend.app:app"]

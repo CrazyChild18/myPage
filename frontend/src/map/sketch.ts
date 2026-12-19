@@ -1,0 +1,208 @@
+// Local illustration only. No provider tiles, directions or place search data are requested.
+import { geoMercator, geoPath } from 'd3-geo'
+import { feature } from 'topojson-client'
+import type { Topology, GeometryCollection } from 'topojson-specification'
+import landData from 'world-atlas/land-50m.json'
+import type { Point } from './web'
+const world = landData as unknown as Topology<{ land: GeometryCollection }>
+const land = feature(world, world.objects.land)
+type Coord = [number, number]
+type Located = Point & { x: number; y: number }
+const toCoord = (p: Point): Coord => [p.lng, Math.min(85, Math.max(-85, p.lat))]
+const radians = Math.PI / 180
+
+export function sketch(holder: HTMLElement, select: (id: string) => void) {
+  const canvas = document.createElement('canvas')
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('无可用画布')
+  const c = context
+  canvas.style.cssText = 'display:block;width:100%;height:100%;cursor:grab;touch-action:none'
+  holder.appendChild(canvas)
+  const projection = geoMercator().precision(2)
+  const path = geoPath(projection, c)
+  let points: Point[] = [],
+    located: Located[] = [],
+    active = ''
+  let width = 0,
+    height = 0,
+    scale = 1,
+    x = 0,
+    y = 0,
+    frame = 0
+  const clamp = (v: number, max: number) => Math.max(0, Math.min(v, max))
+  function layout() {
+    if (!points.length || !width || !height) return
+    // Rotate around the circular mean to keep trips crossing the date line together.
+    const sum = (fn: (val: number) => number) => points.reduce((n, p) => n + fn(p.lng * radians), 0)
+    const angle = Math.atan2(sum(Math.sin), sum(Math.cos)) / radians
+    projection.rotate([-angle, 0]).scale(1).translate([0, 0])
+    const pixels = points.map((p) => projection(toCoord(p))!)
+    const xs = pixels.map((p) => p[0]),
+      ys = pixels.map((p) => p[1])
+    const left = Math.min(...xs),
+      right = Math.max(...xs),
+      top = Math.min(...ys),
+      bottom = Math.max(...ys)
+    scale = Math.min(
+      Math.max(100, width - 128) / (right - left || 0.0001),
+      Math.max(100, height - 255) / (bottom - top || 0.0001),
+      350000,
+    )
+    x = width / 2 - (scale * (left + right)) / 2
+    y = height / 2 - 32 - (scale * (top + bottom)) / 2
+  }
+  function render() {
+    if (!width || !height || !points.length) return
+    projection
+      .scale(scale)
+      .translate([x, y])
+      .clipExtent([
+        [0, 0],
+        [width, height],
+      ])
+    const city = scale > 9000
+    c.fillStyle = city ? '#eaf0e6' : '#b8dadb'
+    c.fillRect(0, 0, width, height)
+    // At street scale the coast would be misleading. Draw a local grid instead.
+    if (!city) {
+      c.beginPath()
+      path(land)
+      c.fillStyle = '#e8efde'
+      c.fill()
+      c.strokeStyle = '#87b6ae'
+      c.lineWidth = 1.4
+      c.stroke()
+    }
+    c.beginPath()
+    for (let i = x % 48; i <= width; i += 48) {
+      c.moveTo(i, 0)
+      c.lineTo(i, height)
+    }
+    for (let i = y % 48; i <= height; i += 48) {
+      c.moveTo(0, i)
+      c.lineTo(width, i)
+    }
+    c.lineWidth = 1
+    c.strokeStyle = '#ffffff66'
+    c.stroke()
+    located = points.map((p) => {
+      const [px, py] = projection(toCoord(p))!
+      return { ...p, x: px, y: py }
+    })
+    c.beginPath()
+    located.forEach((p, i) => (i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)))
+    c.strokeStyle = '#236c5ac7'
+    c.lineWidth = 2.5
+    c.setLineDash([5, 6])
+    c.stroke()
+    c.setLineDash([])
+    const sorted = [...located].sort((a, b) => Number(a.id === active) - Number(b.id === active))
+    c.textAlign = 'center'
+    c.textBaseline = 'middle'
+    for (const pt of sorted) {
+      const chosen = active === pt.id
+      if (pt.x < -16 || pt.y < -16 || pt.x > width + 16 || pt.y > height + 16) continue
+      c.beginPath()
+      c.arc(pt.x, pt.y, chosen ? 18 : 14, 0, Math.PI * 2)
+      c.fillStyle = chosen ? '#b65333' : '#1c624e'
+      c.shadowColor = '#123b3030'
+      c.shadowBlur = 6
+      c.shadowOffsetY = 3
+      c.fill()
+      c.shadowColor = 'transparent'
+      c.strokeStyle = '#fff'
+      c.lineWidth = 2
+      c.stroke()
+      c.fillStyle = 'white'
+      c.font = '600 13px system-ui,sans-serif'
+      c.fillText(String(pt.number), pt.x, pt.y + 1)
+    }
+    const labels: { left: number; top: number; width: number }[] = []
+    for (const pt of sorted.reverse()) {
+      if (pt.x < 0 || pt.y < 0 || pt.x > width || pt.y > height) continue
+      c.font = '600 12px system-ui,sans-serif'
+      const text = pt.title.length > 14 ? pt.title.slice(0, 13) + '…' : pt.title
+      const w = Math.ceil(c.measureText(text).width) + 18
+      const left = clamp(pt.x - w / 2, width - w - 8) + 4,
+        top = pt.y < 90 ? pt.y + 24 : pt.y - 50
+      if (
+        labels.some((r) => r.left < left + w && left < r.left + r.width && Math.abs(r.top - top) < 29) ||
+        located.some((p) => p.y > top - 15 && p.y < top + 41 && p.x > left - 15 && p.x < left + w + 15)
+      )
+        continue
+      labels.push({ left, top, width: w })
+      c.beginPath()
+      if (c.roundRect) c.roundRect(left, top, w, 26, 7)
+      else c.rect(left, top, w, 26)
+      c.fillStyle = '#fffffff2'
+      c.fill()
+      c.fillStyle = '#204335'
+      c.fillText(text, left + w / 2, top + 13.5)
+    }
+  }
+  function draw() {
+    cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(render)
+  }
+  const resize = new ResizeObserver(() => {
+    const ratio = Math.min(window.devicePixelRatio, 2)
+    width = holder.clientWidth
+    height = holder.clientHeight
+    canvas.width = width * ratio
+    canvas.height = height * ratio
+    c.setTransform(ratio, 0, 0, ratio, 0, 0)
+    layout()
+    draw()
+  })
+  resize.observe(holder)
+  let drag: { id: number; px: number; py: number; x: number; y: number } | null = null
+  canvas.onpointerdown = (e) => {
+    if (drag || e.button !== 0) return
+    drag = { id: e.pointerId, px: e.clientX, py: e.clientY, x, y }
+    canvas.setPointerCapture(e.pointerId)
+    canvas.style.cursor = 'grabbing'
+  }
+  canvas.onpointermove = (e) => {
+    if (!drag || drag.id !== e.pointerId) return
+    x = drag.x + e.clientX - drag.px
+    y = drag.y + e.clientY - drag.py
+    draw()
+  }
+  canvas.onlostpointercapture = () => {
+    drag = null
+    canvas.style.cursor = 'grab'
+  }
+  canvas.onpointerup = (e) => {
+    if (!drag || e.pointerId !== drag.id || Math.hypot(e.clientX - drag.px, e.clientY - drag.py) > 6)
+      return
+    const d = (pt: Located) => Math.hypot(pt.x - e.offsetX, pt.y - e.offsetY)
+    const close = located.filter((p) => d(p) < 22).sort((a, b) => d(a) - d(b))
+    if (close.length) {
+      const id = close[0].id
+      select(id === active ? close.find((p) => p.id !== id)?.id || id : id)
+    }
+  }
+  return {
+    update(next: Point[], id: string, fit: boolean) {
+      active = id
+      points = next
+      if (fit) layout()
+      draw()
+    },
+    zoom(step: number) {
+      if (!step) layout()
+      else {
+        const factor = Math.min(3e6, Math.max(35, scale * step)) / scale
+        scale *= factor
+        x = width / 2 + (x - width / 2) * factor
+        y = height / 2 + (y - height / 2) * factor
+      }
+      draw()
+    },
+    destroy() {
+      resize.disconnect()
+      cancelAnimationFrame(frame)
+      canvas.remove()
+    },
+  }
+}

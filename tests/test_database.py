@@ -21,6 +21,7 @@ class QueryAdapterTests(unittest.TestCase):
     def test_keeps_postgresql_casts(self):
         self.assertEqual(adapt_query("SELECT '[]'::jsonb"), "SELECT '[]'::jsonb")
 
+
 class SchemaV3Tests(unittest.TestCase):
     schema = SCHEMA_PATH.read_text(encoding="utf-8")
 

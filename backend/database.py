@@ -6,7 +6,6 @@ from pathlib import Path
 import psycopg
 from psycopg.rows import dict_row
 
-
 BASE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = BASE_DIR.parent
 SCHEMA_PATH = PROJECT_DIR / "schema-v3.sql"
@@ -14,14 +13,20 @@ SCHEMA_MIGRATIONS = (
     (3, PROJECT_DIR / "schema-v3.sql"),
     (4, PROJECT_DIR / "schema-v4.sql"),
     (5, PROJECT_DIR / "schema-v5.sql"),
+    (6, PROJECT_DIR / "schema-v6.sql"),
+    (7, PROJECT_DIR / "schema-v7.sql"),
+    (8, PROJECT_DIR / "schema-v8.sql"),
 )
 
 
 def database_url():
-    return os.environ.get(
-        "DATABASE_URL",
-        "postgresql://voyageplanner:voyageplanner@127.0.0.1:5432/voyageplanner_v3",
-    )
+    url = os.environ.get("DATABASE_URL")
+    if url:
+        return url
+    if os.getenv("PGHOST") and os.getenv("PGDATABASE"):
+        # Let libpq handle the credentials, including reserved URL characters.
+        return ""
+    raise RuntimeError("Set DATABASE_URL or PGHOST + PGDATABASE for the intended database.")
 
 
 _POSITIONAL_PARAMETER = re.compile(r"\?")
@@ -96,6 +101,14 @@ def migrate_database(retries=1, retry_delay=2):
                     if not schema_path.is_file():
                         raise RuntimeError(f"Schema file not found: {schema_path}")
                     db.execute_sql_file(schema_path)
+                    if version == 6:
+                        from backend.coordinates import gcj02_to_wgs84
+                        from backend.events import import_legacy
+
+                        for trip in db.execute(
+                            "SELECT * FROM trips WHERE deleted_at IS NULL"
+                        ).fetchall():
+                            import_legacy(db, trip, gcj02_to_wgs84)
                     db.execute(
                         "INSERT INTO schema_migrations (version) VALUES (%s)",
                         (version,),

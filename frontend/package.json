@@ -9,6 +9,7 @@
     "build:mp-weixin": "uni build -p mp-weixin",
     "dev:app": "uni -p app",
     "build:app": "uni build -p app",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "type-check": "vue-tsc --noEmit"
   },
   "dependencies": {
@@ -17,14 +18,19 @@
     "@dcloudio/uni-components": "3.0.0-5030920261208003",
     "@dcloudio/uni-h5": "3.0.0-5030920261208003",
     "@dcloudio/uni-mp-weixin": "3.0.0-5030920261208003",
+    "d3-geo": "^3.1.2",
     "dayjs": "^1.11.13",
     "pinia": "^2.2.6",
-    "vue": "^3.4.21"
+    "topojson-client": "^3.1.0",
+    "vue": "^3.4.21",
+    "world-atlas": "^2.0.2"
   },
   "devDependencies": {
     "@dcloudio/types": "^3.4.8",
     "@dcloudio/uni-cli-shared": "3.0.0-5030920261208003",
     "@dcloudio/vite-plugin-uni": "3.0.0-5030920261208003",
+    "@types/d3-geo": "^3.1.1",
+    "@types/topojson-client": "^3.1.5",
     "@vue/runtime-core": "^3.4.21",
     "@vue/tsconfig": "^0.1.3",
     "sass": "^1.77.8",

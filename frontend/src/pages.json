@@ -12,13 +12,15 @@
       "style": {
         "navigationBarTitleText": "我的旅行",
         "enablePullDownRefresh": true,
-        "backgroundTextStyle": "dark"
+        "backgroundTextStyle": "dark",
+        "navigationStyle": "custom"
       }
     },
     {
       "path": "pages/profile/index",
       "style": {
-        "navigationBarTitleText": "我的"
+        "navigationBarTitleText": "我的",
+        "navigationStyle": "custom"
       }
     }
   ],
@@ -29,80 +31,45 @@
         {
           "path": "new",
           "style": {
-            "navigationBarTitleText": "新建旅行"
+            "navigationBarTitleText": "新建旅行",
+            "navigationStyle": "custom"
           }
         },
         {
           "path": "workspace",
           "style": {
-            "navigationBarTitleText": "行程工作区"
+            "navigationBarTitleText": "行程工作区",
+            "navigationStyle": "custom"
           }
         },
         {
           "path": "details",
           "style": {
-            "navigationBarTitleText": "行程详情"
-          }
-        },
-        {
-          "path": "expenses",
-          "style": {
-            "navigationBarTitleText": "费用"
-          }
-        },
-        {
-          "path": "checklist",
-          "style": {
-            "navigationBarTitleText": "清单"
+            "navigationBarTitleText": "行程详情",
+            "navigationStyle": "custom"
           }
         },
         {
           "path": "pdf",
           "style": {
-            "navigationBarTitleText": "导出行程"
+            "navigationBarTitleText": "导出行程",
+            "navigationStyle": "custom"
           }
         },
         {
           "path": "settings",
           "style": {
-            "navigationBarTitleText": "行程设置"
-          }
-        },
-        {
-          "path": "place-search",
-          "style": {
-            "navigationBarTitleText": "搜索地点"
-          }
-        },
-        {
-          "path": "attachment",
-          "style": {
-            "navigationBarTitleText": "附件"
+            "navigationBarTitleText": "行程设置",
+            "navigationStyle": "custom"
           }
         }
       ]
     }
   ],
-  "tabBar": {
-    "color": "#5E6A66",
-    "selectedColor": "#5B6F4E",
-    "backgroundColor": "#FFFCF4",
-    "borderStyle": "white",
-    "list": [
-      {
-        "pagePath": "pages/home/index",
-        "text": "旅行"
-      },
-      {
-        "pagePath": "pages/profile/index",
-        "text": "我的"
-      }
-    ]
-  },
   "globalStyle": {
     "navigationBarTextStyle": "black",
     "navigationBarTitleText": "VoyagePlanner",
-    "navigationBarBackgroundColor": "#F7F3E8",
-    "backgroundColor": "#F7F3E8"
+    "navigationBarBackgroundColor": "#F8F8F4",
+    "backgroundColor": "#F8F8F4"
   }
 }

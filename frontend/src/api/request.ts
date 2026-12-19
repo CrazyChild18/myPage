@@ -1,9 +1,6 @@
-export const API_BASE = (
-  import.meta.env.VITE_API_BASE ||
-  (process.env.UNI_PLATFORM === 'h5' ? '' : 'https://travel.crazychild.cn:25565')
-).replace(/\/$/, '')
+export const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
 
-const COOKIE_KEY = 'vp_session_cookie'
+const COOKIE_KEY = 'vp_native_token'
 
 export class ApiError extends Error {
   status: number
@@ -31,26 +28,13 @@ export interface RequestOptions {
   timeout?: number
 }
 
-function storedCookie(): string {
-  try {
-    return uni.getStorageSync(COOKIE_KEY) || ''
-  } catch {
-    return ''
-  }
-}
-
-function captureCookie(header: Record<string, string> | undefined) {
-  if (!header) return
-  const raw = header['Set-Cookie'] || header['set-cookie']
-  if (!raw) return
-  const first = Array.isArray(raw) ? raw[0] : raw.split(';')[0]
-  if (first) {
-    try {
-      uni.setStorageSync(COOKIE_KEY, first)
-    } catch {
-      /* ignore storage failures */
-    }
-  }
+export function headers(): Record<string, string> {
+  const result: Record<string, string> = { 'X-Voyage-Client': 'web' }
+  // #ifndef H5
+  const token = uni.getStorageSync(COOKIE_KEY)
+  if (token) result.Authorization = 'Bearer ' + token
+  // #endif
+  return result
 }
 
 export function clearAuthCookie() {
@@ -63,13 +47,15 @@ export function clearAuthCookie() {
 
 export function request<T>(options: RequestOptions): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const header: Record<string, string> = { ...(options.header || {}) }
+    const header: Record<string, string> = { ...headers(), ...(options.header || {}) }
     const isFormData = typeof FormData !== 'undefined' && options.data instanceof FormData
     if (options.data !== undefined && !isFormData && !header['Content-Type']) {
       header['Content-Type'] = 'application/json'
     }
-    const cookie = storedCookie()
-    if (cookie && !header.Cookie) header.Cookie = cookie
+    // #ifndef H5
+    if (!API_BASE) return reject(new ApiError(0, { error: '请配置 VITE_API_BASE' }))
+    if (options.url === '/api/auth/login') options.data.client = 'native'
+    // #endif
 
     uni.request({
       url: `${API_BASE}${options.url}`,
@@ -79,13 +65,19 @@ export function request<T>(options: RequestOptions): Promise<T> {
       withCredentials: true,
       timeout: options.timeout || 15000,
       success: (res) => {
-        captureCookie(res.header as Record<string, string>)
+        // #ifndef H5
+        if (options.url === '/api/auth/login' && res.statusCode === 200)
+          uni.setStorageSync(COOKIE_KEY, (res.data as { token: string }).token)
+        // #endif
         const status = res.statusCode
         if (status >= 200 && status < 300) {
           resolve(res.data as T)
           return
         }
-        if (status === 401) clearAuthCookie()
+        if (status === 401) {
+          clearAuthCookie()
+          if (!options.url.startsWith('/api/auth/')) uni.reLaunch({ url: '/pages/login/index' })
+        }
         reject(new ApiError(status, res.data))
       },
       fail: (err) => {
