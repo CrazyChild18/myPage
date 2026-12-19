@@ -94,18 +94,40 @@ export const resetGoogleMapsLoader = () => {
   delete window.__voyageGoogleMapsReady;
 };
 
+const ensureAmapPlugins = (AMap: any) =>
+  new Promise<any>((resolve, reject) => {
+    if (!AMap?.plugin) {
+      resolve(AMap);
+      return;
+    }
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (error) reject(error);
+      else resolve(AMap);
+    };
+    AMap.plugin(['AMap.Scale', 'AMap.ToolBar'], () => finish());
+    window.setTimeout(() => {
+      if (AMap.Scale && AMap.ToolBar) finish();
+      else finish(new Error('高德地图插件加载失败，请稍后重试'));
+    }, 10000);
+  });
+
 export const loadAmap = (key: string, securityCode = '') => {
   if (!key) return Promise.reject(new Error('未配置高德地图浏览器 Key'));
   if (securityCode) window._AMapSecurityConfig = { securityJsCode: securityCode };
-  if (window.AMap) return Promise.resolve(window.AMap);
+  if (window.AMap) return ensureAmapPlugins(window.AMap);
   if (!amapPromise) {
     const params = new URLSearchParams({
       key,
       v: '2.0',
-      plugins: 'AMap.Scale,AMap.ToolBar',
     });
     amapPromise = loadScript('voyage-amap-js', `https://webapi.amap.com/maps?${params.toString()}`)
-      .then(() => window.AMap);
+      .then(() => {
+        if (!window.AMap) throw new Error('高德地图 SDK 未正确初始化');
+        return ensureAmapPlugins(window.AMap);
+      });
   }
   return amapPromise;
 };
