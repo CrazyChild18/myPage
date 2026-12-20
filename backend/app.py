@@ -3,9 +3,9 @@
 import datetime
 import hashlib
 import json
-from ipaddress import ip_address, ip_network
 import os
 import secrets
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 
 import psycopg
@@ -41,6 +41,7 @@ from backend.database import migrate_database
 from backend.expenses import ensure_expense_defaults
 from backend.settings import DIST_DIR, MAX_ATTACHMENT_BYTES
 from backend.transactions import connection, finish_transaction
+
 
 def is_lan_http():
     """Allow only the explicitly configured direct LAN endpoint."""

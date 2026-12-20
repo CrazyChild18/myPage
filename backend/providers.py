@@ -1,6 +1,7 @@
 """Map provider protocols. Individual adapters return their native geometry."""
 
 import datetime
+import hashlib
 import json
 import math
 
@@ -12,6 +13,7 @@ from backend.settings import (
     AMAP_WEB_SERVICE_KEY,
     GOOGLE_MAPS_API_KEY,
     TENCENT_MAP_SERVICE_KEY,
+    TENCENT_MAP_SERVICE_SK,
 )
 from backend.transactions import connection
 
@@ -53,13 +55,24 @@ def amap_request(path, params):
     return result
 
 
+def _tencent_signature(path, params, sk):
+    # Tencent signs raw values before URL encoding, including any trailing slash in the path.
+    # https://lbs.qq.com/faq/serverFaq/webServiceKey/
+    query = "&".join(f"{name}={value}" for name, value in sorted(params.items()))
+    return hashlib.md5(f"{path}?{query}{sk}".encode("utf-8")).hexdigest()
+
+
 def tencent_request(path, params):
     if not TENCENT_MAP_SERVICE_KEY:
         raise RuntimeError("TENCENT_MAP_SERVICE_KEY is not configured")
-    result = json_request(
-        f"https://apis.map.qq.com/ws/{path}",
-        {**params, "key": TENCENT_MAP_SERVICE_KEY, "output": "json"},
-    )
+    path = f"/ws/{path}"
+    query = {**params, "key": TENCENT_MAP_SERVICE_KEY, "output": "json"}
+    headers = {}
+    if TENCENT_MAP_SERVICE_SK:
+        query["sig"] = _tencent_signature(path, query, TENCENT_MAP_SERVICE_SK)
+        # Preserve encoded delimiters inside keywords (e.g. "&" and "#").
+        headers["x-legacy-url-decode"] = "no"
+    result = json_request(f"https://apis.map.qq.com{path}", query, headers)
     if result.get("status") != 0:
         raise RuntimeError(result.get("message") or "Tencent Map request failed")
     return result

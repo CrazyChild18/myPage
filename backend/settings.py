@@ -24,6 +24,7 @@ AMAP_WEB_SERVICE_KEY = os.environ.get("AMAP_WEB_SERVICE_KEY", "")
 TENCENT_MAP_SERVICE_KEY = os.environ.get("TENCENT_MAP_SERVICE_KEY") or os.environ.get(
     "TENCENT_MAP_KEY", ""
 )
+TENCENT_MAP_SERVICE_SK = os.environ.get("TENCENT_MAP_SERVICE_SK", "").strip()
 TENCENT_MAP_JS_KEY = os.environ.get("TENCENT_MAP_JS_KEY", "")
 GOOGLE_MAPS_BROWSER_KEY = os.environ.get("GOOGLE_MAPS_BROWSER_KEY", "")
 GOOGLE_MAPS_API_KEY = os.environ.get("GOOGLE_MAPS_API_KEY") or os.environ.get(

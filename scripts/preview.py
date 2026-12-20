@@ -154,6 +154,7 @@ def run(args):
         if args.maps and not args.check:
             allowed = {
                 "TENCENT_MAP_SERVICE_KEY",
+                "TENCENT_MAP_SERVICE_SK",
                 "TENCENT_MAP_JS_KEY",
                 "ENABLE_AMAP",
                 "DEFAULT_DOMESTIC_MAP_PROVIDER",
@@ -231,7 +232,7 @@ if __name__ == "__main__":
         "--check", action="store_true", help="run disposable database tests and HTTP smoke"
     )
     parser.add_argument(
-        "--maps", action="store_true", help="read AMap/Google settings only from .runtime/maps.env"
+        "--maps", action="store_true", help="read map provider settings only from .runtime/maps.env"
     )
     parser.add_argument("--port", type=int, default=18926)
     parser.add_argument("--no-assistant", action="store_true")

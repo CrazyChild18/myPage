@@ -77,6 +77,7 @@ class Workflows(unittest.TestCase):
                 GOOGLE_MAPS_API_KEY="",
                 GOOGLE_MAPS_BROWSER_KEY="",
                 TENCENT_MAP_SERVICE_KEY="",
+                TENCENT_MAP_SERVICE_SK="",
                 TENCENT_MAP_KEY="",
                 VITE_GOOGLE_MAPS_BROWSER_KEY="",
                 TENCENT_MAP_JS_KEY="",
@@ -577,6 +578,7 @@ class Workflows(unittest.TestCase):
 
     def test_public_keys_are_separate_from_web_service_keys(self):
         with (
+            patch.object(self.api.maps.providers, "TENCENT_MAP_SERVICE_SK", "private-signing-secret"),
             patch.multiple(
                 self.api.maps,
                 GOOGLE_MAPS_API_KEY="private-service",
@@ -590,6 +592,7 @@ class Workflows(unittest.TestCase):
             result = self.owner.get("/api/map-providers")
             self.assertEqual(result.json["public_keys"], dict(google="browser", tencent="browser"))
             self.assertNotIn(b"private-service", result.data)
+            self.assertNotIn(b"private-signing-secret", result.data)
             with patch.dict(os.environ, GOOGLE_MAPS_JS_ENABLED="0"):
                 self.assertEqual(self.owner.get("/api/map-providers").json["public_keys"]["google"], "")
         self.assertEqual(self.client().get("/api/map-providers").status_code, 401)
