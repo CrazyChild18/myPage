@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { transformMap } from '../src/map/gesture.ts'
 import assert from 'node:assert/strict'
 import {
   makePoints,
@@ -122,17 +123,22 @@ test('only explicit flight transfers add a marker and break a direct flight into
     0,
   )
 })
-test('tour interpolation wraps at the date line', async () => {
-  const { tourPath } = await import('../src/map/journey.ts')
-  const at = tourPath([
-    {
-      path: [
-        [42, 178],
-        [42, -178],
-      ],
-    },
-  ])
-  assert.equal(Math.abs(at(0.5).lng), 180)
-  assert.equal(at(1).lng, -178)
-  assert.equal(tourPath([]), undefined)
+
+test('pinch keeps the midpoint anchored and panning continues after a finger lifts', () => {
+  const camera = { x: 60, y: 100, scale: 200 }
+  const a = { x: 100, y: 150 },
+    b = { x: 200, y: 150 },
+    c = { x: 300, y: 150 }
+  const enlarged = transformMap(camera, b, c, a)
+  assert.deepEqual(enlarged, { x: 20, y: 50, scale: 400 })
+  assert.deepEqual(transformMap(enlarged, c, b, a), camera)
+  assert.deepEqual(transformMap(enlarged, c, b), { x: -80, y: 50, scale: 400 })
+})
+
+test('pinching through coincident fingers keeps scale finite and bounded', () => {
+  const a = { x: 0, y: 0 },
+    b = { x: 150, y: 0 }
+  const near = transformMap({ x: 0, y: 0, scale: 100 }, b, a, a)
+  assert.equal(near.scale, 35)
+  assert.equal(transformMap({ ...near, scale: 1e6 }, a, b, a).scale, 3e6)
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { getCurrentInstance, computed, ref, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { tripsApi, type Item, type TripDetail } from '@/api/trips'
 import { labels, itemIcon } from '@/utils/ui'
 import { wgs84ToGcj02 } from '@/map/coordinates'
@@ -12,7 +12,6 @@ import {
   pointColor,
   pointLabel,
   stationLabel,
-  tourPath,
   segmentLines,
   projectRoute,
   paint,
@@ -31,9 +30,9 @@ const props = defineProps<{
   day: string
   connections: Route[]
   compact?: boolean
-  touring?: boolean
+  phone: boolean
 }>()
-const emit = defineEmits<{ (e: 'select', id: string): void }>()
+const emit = defineEmits<{ (e: 'select' | 'focus-segment', id: string): void }>()
 
 const scope = ref<Scope>('auto')
 const allPoints = computed(() => makePoints(props.items))
@@ -81,11 +80,12 @@ function pickScope() {
   })
 }
 function changeScope(next: Scope) {
-  if (next === 'segment' && ticket.value && props.active !== ticket.value.id) choose(ticket.value.id)
+  if (next === 'segment' && ticket.value && props.active !== ticket.value.id)
+    emit('focus-segment', ticket.value.id)
   scope.value = next
 }
 watch(
-  [() => props.active, () => props.day, () => props.touring],
+  [() => props.active, () => props.day],
   () => {
     scope.value = 'auto'
   },
@@ -157,6 +157,23 @@ const showNative = ref(false)
 function choose(id: string) {
   emit('select', id)
 }
+const diagramKey = ref(0)
+// #ifdef MP-WEIXIN
+const owner = getCurrentInstance()?.proxy
+// #endif
+function locate() {
+  // #ifdef MP-WEIXIN
+  if (showNative.value) {
+    uni
+      .createMapContext(mapId, owner)
+      .includePoints({ points: nativeBounds.value, padding: [36, 36, 36, 36] })
+    return
+  }
+  // #endif
+  if (state.value && !illustrated.value) diagramKey.value++
+  else reset()
+}
+defineExpose({ pickScope, showScope })
 const illustrated = ref(false)
 let zoom = (step: number) => {}
 let reset = () => {}
@@ -267,51 +284,6 @@ watch(
   },
   { flush: 'post' },
 )
-// H5 overlay only. The trip clock and saved coordinates never change during replay.
-watch(
-  [() => props.touring, () => props.active, () => scene.value.selected],
-  ([playing, id, view], _, cleanup) => {
-    if (
-      !playing ||
-      view !== 'segment' ||
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    )
-      return
-    const at = tourPath(lines.value.filter((l) => l.id === id))
-    const node = document.getElementById(mapId + '-vehicle')
-    if (!at || !node || caption.value === '缺少坐标') return
-    const plane = ticket.value?.details.mode === 'flight'
-    const start = performance.now()
-    let frame = 0
-    function tick(now: number) {
-      const t = (now - start - 250) / 2600
-      if (t > 1) {
-        node!.style.visibility = 'hidden'
-        return
-      }
-      const { lat, lng, angle } = at!(t)
-      const pixel = (drawing || adapter)?.pixel(lat, lng)
-      if (t >= 0 && pixel && Number.isFinite(pixel.x + pixel.y)) {
-        node!.style.transform =
-          'translate3d(' +
-          (pixel.x - 16) +
-          'px,' +
-          (pixel.y - 16) +
-          'px,0) rotate(' +
-          (plane ? angle : 0) +
-          'deg)'
-        node!.style.visibility = 'visible'
-      }
-      frame = requestAnimationFrame(tick)
-    }
-    frame = requestAnimationFrame(tick)
-    cleanup(() => {
-      cancelAnimationFrame(frame)
-      node.style.visibility = 'hidden'
-    })
-  },
-  { flush: 'post' },
-)
 onUnmounted(() => {
   epoch++
   observer?.disconnect()
@@ -342,13 +314,13 @@ watch(
       class="web-map"
       :style="{ opacity: (state && !illustrated) || !points.length ? 0 : 1 }"
     />
-    <view :id="mapId + '-vehicle'" class="vehicle" :style="{ color: journeyColor }">
-      <VoyageIcon v-if="ticket" :name="itemIcon(ticket)" :size="20" />
-    </view>
     <!-- #endif -->
     <!-- #ifdef MP-WEIXIN -->
     <map
       v-if="showNative && native.length"
+      :id="mapId"
+      :enable-zoom="true"
+      :enable-scroll="true"
       class="native-map"
       :latitude="native[0].latitude"
       :longitude="native[0].longitude"
@@ -365,57 +337,53 @@ watch(
       <text>编辑安排时搜索地点，即可在地图上查看。</text>
     </view>
     <view v-else-if="state && !illustrated" class="diagram">
-      <view class="board" :style="{ width: boardWidth + 'px', height: boardHeight + 'px' }">
-        <view
-          v-for="(line, n) in diagram.pieces"
-          :key="'line' + n"
-          class="piece"
-          :style="{
-            left: line.x + 'px',
-            top: line.y + 'px',
-            width: line.width + 'px',
-            transform: 'rotate(' + line.angle + 'deg)',
-            borderColor: line.color,
-            borderTopStyle: line.approx ? 'dashed' : 'solid',
-          }"
-        />
-        <view
-          v-for="(pt, i) in diagram.pins"
-          :key="i"
-          class="pin click"
-          :class="{ current: active === pt.id }"
-          :style="{ left: pt.x + 'px', top: pt.y + 'px' }"
-          @tap="choose(pt.id)"
+      <movable-area class="pan-area" :key="day + '-' + scene.selected + '-' + diagramKey" scale-area>
+        <movable-view
+          class="pan-area"
+          direction="all"
+          scale
+          :scale-min="0.6"
+          :scale-max="5"
+          :animation="false"
         >
-          <view class="dot center" :style="{ background: pointColor(pt, active) }">
-            {{ pointLabel(pt) }}
+          <view class="board" :style="{ width: boardWidth + 'px', height: boardHeight + 'px' }">
+            <view
+              v-for="(line, n) in diagram.pieces"
+              :key="'line' + n"
+              class="piece"
+              :style="{
+                left: line.x + 'px',
+                top: line.y + 'px',
+                width: line.width + 'px',
+                transform: 'rotate(' + line.angle + 'deg)',
+                borderColor: line.color,
+                borderTopStyle: line.approx ? 'dashed' : 'solid',
+              }"
+            />
+            <view
+              v-for="(pt, i) in diagram.pins"
+              :key="i"
+              class="pin click"
+              :class="{ current: active === pt.id }"
+              :style="{ left: pt.x + 'px', top: pt.y + 'px' }"
+              @tap="choose(pt.id)"
+            >
+              <view class="dot center" :style="{ background: pointColor(pt, active) }">
+                {{ pointLabel(pt) }}
+              </view>
+              <text v-if="active === pt.id || diagram.pins.length <= 3" class="pin-label truncate">
+                {{ stationLabel(pt) }}
+              </text>
+            </view>
           </view>
-          <text v-if="active === pt.id || diagram.pins.length <= 3" class="pin-label truncate">
-            {{ stationLabel(pt) }}
-          </text>
-        </view>
-      </view>
+        </movable-view>
+      </movable-area>
       <view class="compass center">
         <VoyageIcon name="navigation" :size="18" />
         N
       </view>
     </view>
-    <button
-      v-if="showScope && ticket && !compact"
-      class="scope-picker"
-      :style="{ color: journeyColor }"
-      @tap="pickScope"
-    >
-      <VoyageIcon :name="itemIcon(ticket)" :size="15" />
-      视图
-      <VoyageIcon name="chevron-down" :size="12" />
-    </button>
-    <view
-      v-if="showScope && ticket"
-      class="journey"
-      :class="{ condensed: compact }"
-      :style="{ color: journeyColor }"
-    >
+    <view v-if="!phone && showScope && ticket" class="journey" :style="{ color: journeyColor }">
       <button
         class="segment"
         :class="{ chosen: scene.selected === 'segment' }"
@@ -479,15 +447,18 @@ watch(
       <text v-if="points.length && state">· {{ illustrated ? '非导航' : state }}</text>
       <text v-else-if="lines.some((x) => x.approx)">· 含估算线</text>
     </view>
-    <view v-if="!compact && (illustrated || !state) && !showNative && points.length" class="zoom">
+    <view v-if="!phone && (illustrated || !state) && !showNative && points.length" class="zoom">
       <button aria-label="放大" @tap="zoom(1.6)"><VoyageIcon name="plus" /></button>
       <button aria-label="缩小" @tap="zoom(0.625)"><VoyageIcon name="minus" /></button>
       <button v-if="illustrated" aria-label="显示全部点位" @tap="zoom(0)">
         <VoyageIcon name="locate-fixed" />
       </button>
     </view>
+    <button v-if="phone && points.length" class="icon-btn fit" aria-label="定位行程点位" @tap="locate">
+      <VoyageIcon name="locate-fixed" :size="20" />
+    </button>
     <button
-      v-if="points.length && !showNative"
+      v-else-if="points.length && !showNative"
       class="icon-btn fit"
       :aria-label="state ? '重试加载地图' : '重置地图'"
       @tap="state ? retry() : reset()"
@@ -497,31 +468,11 @@ watch(
   </view>
 </template>
 <style scoped lang="scss">
-.vehicle {
-  position: absolute;
-  left: 0;
-  top: 0;
-  z-index: 3;
-  visibility: hidden;
-  pointer-events: none;
-  background: white;
-  box-shadow: 0 2px 12px #16305e33;
-  border-radius: 50%;
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .board {
   position: absolute;
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-}
-.scope-picker {
-  display: none;
 }
 .journey {
   z-index: 5;
@@ -608,62 +559,7 @@ watch(
     max-width: 60px;
   }
 }
-@media (max-width: 920px) {
-  .journey {
-    top: 61px;
-    left: 12px;
-    padding: 3px;
-    max-width: calc(100% - 24px);
-  }
-  .journey button {
-    padding: 0 8px;
-    height: 34px;
-  }
-  .journey-name {
-    max-width: 68px;
-    font-size: 12px;
-  }
-  .mini-path {
-    display: none;
-  }
-  .condensed {
-    display: none;
-  }
-}
-@media (max-width: 365px), (max-height: 710px) and (max-width: 920px) {
-  .journey button {
-    padding: 0 6px;
-    height: 30px;
-    font-size: 11px;
-  }
-  .journey .hint {
-    display: none;
-  }
-  .journey {
-    top: 58px;
-  }
-}
 
-@media (max-width: 920px) and (max-height: 735px) {
-  .journey {
-    display: none;
-  }
-  .scope-picker {
-    position: absolute;
-    z-index: 5;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    left: 132px;
-    bottom: 32px;
-    padding: 0 10px;
-    font-size: 12px;
-    font-weight: 600;
-    height: 36px;
-    border-radius: 20px;
-    background: #fffffff2;
-  }
-}
 .map-canvas {
   height: 100%;
   width: 100%;
@@ -680,6 +576,7 @@ watch(
   width: 100%;
   height: 100%;
 }
+.pan-area,
 .native-map {
   width: 100%;
   height: 100%;
@@ -821,48 +718,34 @@ watch(
   }
   .map-tag {
     top: auto;
-    bottom: 20px;
-    right: 12px;
-    left: auto;
-    padding: 0 6px;
-    border-radius: 6px;
+    bottom: 10px;
+    left: 12px;
+    padding: 3px 7px;
+    border-radius: 7px;
     white-space: nowrap;
-    font-size: 9px;
+    font-size: 10px;
     color: #49695d;
     background: #ffffffbf;
     gap: 3px;
   }
-  .fit,
-  .zoom {
-    top: auto;
-    right: 12px;
-    bottom: 42px;
-    border-radius: 22px;
-  }
-  .zoom {
-    bottom: 84px;
-  }
-  .zoom button,
   .fit {
-    height: 34px;
-    width: 34px;
+    top: auto;
+    right: 14px;
+    bottom: 14px;
+    border-radius: 50%;
+    width: 42px;
+    height: 42px;
+    box-shadow: 0 2px 10px #173e3421;
   }
   .compass {
     display: none;
   }
   .no-place {
-    padding: 48px 15px 22px;
+    padding: 15px 15px 28px;
     gap: 4px;
-  }
-  .diagram {
-    top: 43px;
-    height: calc(100% - 92px);
   }
 }
 @media (max-width: 920px) and (max-height: 750px) {
-  .zoom {
-    display: none;
-  }
   .no-place .subhead {
     font-size: 14px;
   }

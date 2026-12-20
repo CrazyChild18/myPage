@@ -9,6 +9,8 @@ import { formatDateRange, statusLabel } from '@/utils/format'
 import VoyageIcon from '@/components/VoyageIcon.vue'
 import Assistant from '@/components/Assistant.vue'
 import Topbar from '@/components/Topbar.vue'
+import AssistantTrigger from '@/components/AssistantTrigger.vue'
+const assistant = ref<InstanceType<typeof Assistant>>()
 // #ifdef H5
 import Atlas from '@/components/Atlas.vue'
 const atlas = ref(false)
@@ -139,7 +141,9 @@ function showAll() {
 </script>
 <template>
   <view>
-    <Topbar />
+    <Topbar>
+      <AssistantTrigger @open="assistant?.show()" />
+    </Topbar>
     <view class="container dashboard">
       <view class="spread title-row">
         <view class="row">
@@ -180,6 +184,10 @@ function showAll() {
       <view
         v-if="hero && !q.trim() && filter === 'all' && sort === 0"
         class="ticket click"
+        role="link"
+        tabindex="0"
+        :aria-label="'打开行程 · ' + hero.title"
+        @keydown.enter.self="visit(hero)"
         @tap="visit(hero)"
       >
         <view class="photo">
@@ -203,8 +211,7 @@ function showAll() {
                 <VoyageIcon name="calendar-days" :size="16" />
                 {{ formatDateRange(hero.start_date, hero.end_date) }}
               </view>
-              <text>·</text>
-              <text>{{ hero.day_count }} 天</text>
+              <text class="trip-length">· {{ hero.day_count }} 天</text>
               <view v-if="hero.origin" class="line desktop">
                 <VoyageIcon name="map-pin" :size="16" />
                 {{ hero.origin }}出发
@@ -225,7 +232,7 @@ function showAll() {
                   {{ m.name.slice(-1) }}
                 </view>
               </view>
-              <text>{{ hero.travelers }} 人同行</text>
+              <text class="travelers">{{ hero.travelers }} 人同行</text>
               <text class="desktop sep" />
               <text class="desktop">{{ hero.node_count }} 项安排</text>
             </view>
@@ -242,9 +249,9 @@ function showAll() {
                     : '距离出发'
               }}
             </text>
-            <VoyageIcon name="plane" :size="20" />
+            <view class="stub-plane"><VoyageIcon name="plane" :size="20" /></view>
           </view>
-          <view class="number">
+          <view class="number" :class="{ long: Math.abs(hero.days_left || 0) > 999 }">
             {{
               hero.status === 'completed'
                 ? hero.day_count
@@ -338,7 +345,7 @@ function showAll() {
     <!-- #ifdef H5 -->
     <Atlas v-if="atlas && ranked.length" :trips="ranked" @visit="visit" @close="atlas = false" />
     <!-- #endif -->
-    <Assistant @refresh="load" />
+    <Assistant ref="assistant" @refresh="load" />
   </view>
 </template>
 <style scoped lang="scss">
@@ -416,6 +423,7 @@ function showAll() {
   background: #ffffff8a;
 }
 .hero-title {
+  overflow-wrap: anywhere;
   margin: 21px 0 12px;
   font-size: clamp(32px, 3.4vw, 50px);
   line-height: 1.35;
@@ -486,6 +494,9 @@ function showAll() {
   bottom: 16px;
   left: 0;
   border-left: 2px dashed #6d9988aa;
+}
+.stub-plane {
+  display: flex;
 }
 .stub-top {
   font-size: 14px;
@@ -672,6 +683,11 @@ function showAll() {
     width: 100%;
   }
 }
+@media (max-width: 920px) {
+  .dashboard {
+    padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+  }
+}
 @media (max-width: 700px) {
   .dashboard {
     padding-top: 22px;
@@ -695,87 +711,118 @@ function showAll() {
     padding: 0 13px;
   }
   .ticket {
-    display: block;
-    border-radius: 17px;
+    border-radius: 18px;
   }
   .copy {
-    padding: 23px 19px;
-    min-height: 224px;
+    padding: clamp(13px, 3.8vw, 24px);
+    min-height: clamp(150px, 42vw, 216px);
   }
   .eyebrow {
-    font-size: 12px;
-  }
-  .hero-title {
-    font-size: 27px;
-    margin: 18px 0 9px;
-  }
-  .bottom {
-    margin-top: 24px;
-    font-size: 12px;
+    font-size: 11px;
+    letter-spacing: 1px;
     gap: 6px;
   }
+  .rule {
+    width: 24px;
+  }
+  .hero-title {
+    font-size: clamp(17px, 5.2vw, 30px);
+    line-height: 1.23;
+    margin: 10px 0 7px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .bottom {
+    margin-top: 15px;
+    font-size: 11px;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .bottom .avatar {
+    width: 24px;
+    height: 24px;
+    border-width: 1.5px;
+    font-size: 10px;
+  }
   .enter {
-    height: 38px;
-    padding: 0 12px;
-    font-size: 13px;
-    gap: 7px;
-    margin-right: 3px;
+    height: 32px;
+    padding: 0 10px;
+    font-size: 12px;
+    gap: 4px;
+    border-radius: 18px;
+    margin-right: 1px;
   }
   .meta {
-    font-size: 12px;
-    gap: 7px;
+    font-size: 11px;
+    gap: 5px;
+  }
+  .meta .line {
+    gap: 4px;
   }
   .stub {
-    width: 100%;
-    flex-direction: row;
-    padding: 14px 20px;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 9px;
+    width: 26%;
+    min-width: 88px;
+    padding: 12px 2.4%;
+    text-align: center;
   }
   .stub:before,
   .stub:after {
-    width: 20px;
-    height: 20px;
-    top: -10px;
-    bottom: auto;
+    width: 14px;
+    height: 14px;
+    left: -7px;
   }
   .stub:before {
-    left: -10px;
+    top: -7px;
   }
   .stub:after {
-    left: auto;
-    right: -10px;
+    bottom: -7px;
   }
   .stub-top {
-    font-size: 12px;
+    font-size: 11px;
     letter-spacing: 0;
+    gap: 0;
+    justify-content: center;
   }
   .stub-top:before {
-    left: 12px;
-    right: 12px;
-    top: 0;
-    bottom: auto;
-    border: 0;
-    border-top: 2px dashed #8dae9f;
+    top: 10px;
+    bottom: 10px;
+    border-width: 1px;
   }
-  .stub-top > view,
-  .dates {
+  .stub-plane {
     display: none;
   }
   .number {
-    font-size: 32px;
-    margin: 0;
-    letter-spacing: 0;
+    font-size: clamp(29px, 8.6vw, 48px);
+    margin: 3px 0 9px;
+    white-space: nowrap;
+    letter-spacing: -1px;
+  }
+  .number.long {
+    font-size: clamp(21px, 6vw, 34px);
   }
   .number text {
-    font-size: 12px;
-    margin-left: 4px;
+    font-size: 11px;
+    margin-left: 3px;
+  }
+  .dates {
+    gap: 3px;
+    font-size: 10px;
+    justify-content: space-evenly;
+  }
+  .dates text {
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
   }
   .barcode {
-    margin: 0 0 0 auto;
-    height: 26px;
-    width: 30%;
+    margin-top: 12px;
+    height: 16px;
+    width: 100%;
+  }
+  .shade {
+    background:
+      linear-gradient(90deg, #061b19b5, #0a1b1940), linear-gradient(0deg, #0a1c1a80, transparent);
   }
   .toolbar {
     margin: 21px 0 16px;
@@ -807,6 +854,12 @@ function showAll() {
     width: 0;
   }
 }
+@media (max-width: 380px) {
+  .ticket .avatars,
+  .ticket .trip-length {
+    display: none;
+  }
+}
 @media (max-width: 350px) {
   .page-title {
     font-size: 24px;
@@ -820,11 +873,91 @@ function showAll() {
     padding: 0 10px;
     gap: 4px;
   }
-  .hero-title {
-    font-size: 24px;
-  }
+
   .count {
     display: none;
   }
 }
+
+/* #ifdef H5 */
+@media (min-width: 921px) {
+  .page-title {
+    font:
+      700 34px/1.3 -apple-system,
+      BlinkMacSystemFont,
+      'PingFang SC',
+      sans-serif;
+    letter-spacing: -0.8px;
+  }
+  .count {
+    color: var(--teal);
+    background: #e4eee8;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .title-row {
+    margin-bottom: 20px;
+  }
+  .dashboard {
+    padding-top: 30px;
+  }
+  .ticket {
+    border-radius: 28px;
+    box-shadow: var(--raised);
+  }
+  .hero-title {
+    letter-spacing: -0.025em;
+  }
+  .enter {
+    border-radius: var(--pill);
+    box-shadow: 0 2px 8px #101f1817;
+  }
+  .menu,
+  .state {
+    backdrop-filter: var(--glass-filter);
+  }
+  .trip-card {
+    border-radius: 23px;
+    box-shadow: var(--raised);
+    border-color: var(--hairline);
+  }
+  .trip-card:hover {
+    box-shadow:
+      0 12px 32px #132f2314,
+      0 1px 2px #102e2410;
+  }
+  .card-title {
+    letter-spacing: -0.02em;
+  }
+  .filters button {
+    font-size: 14px;
+    font-weight: 550;
+  }
+  .filters .selected {
+    background: var(--teal);
+  }
+  .toolbar {
+    margin: 28px 0 19px;
+  }
+  .tools button,
+  .search {
+    border-radius: var(--pill);
+  }
+  .search {
+    background: white;
+  }
+  .number {
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    font-weight: 600;
+    letter-spacing: -0.06em;
+  }
+  .stub {
+    background: linear-gradient(140deg, #e2f3eb, #cee8dc);
+  }
+  .add,
+  .atlas-btn {
+    height: 42px;
+  }
+}
+/* #endif */
 </style>

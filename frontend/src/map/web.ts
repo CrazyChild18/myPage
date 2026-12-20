@@ -62,6 +62,9 @@ export async function mountMap(
       streetViewControl: false,
       fullscreenControl: false,
       gestureHandling: 'greedy',
+      zoomControl: false,
+      cameraControl: false,
+      showControl: false,
       viewMode: '2D',
     })
   } catch (e) {
@@ -189,19 +192,6 @@ export async function mountMap(
   }
   return {
     draw,
-    pixel(lat: number, lng: number) {
-      if (p === 'amap') return map.lngLatToContainer(pos(lat, lng))
-      if (p === 'tencent') return map.projectToContainer?.(pos(lat, lng))
-      const projection = map.getProjection()
-      if (!projection) return
-      const at = projection.fromLatLngToPoint(new lib.LatLng(lat, lng))
-      const center = projection.fromLatLngToPoint(map.getCenter())
-      const factor = 2 ** map.getZoom()
-      return {
-        x: div.clientWidth / 2 + (((at.x - center.x + 384) % 256) - 128) * factor,
-        y: div.clientHeight / 2 + (at.y - center.y) * factor,
-      }
-    },
     zoom(step: number) {
       map.setZoom(map.getZoom() + (step > 1 ? 1 : -1))
     },

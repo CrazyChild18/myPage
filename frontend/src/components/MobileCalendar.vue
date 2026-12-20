@@ -9,7 +9,6 @@ import VoyageIcon from './VoyageIcon.vue'
 const props = defineProps<{
   items: Item[]
   day: string
-  dayIndex: number
   active: string
   width: number
   shown: boolean
@@ -25,22 +24,20 @@ const emit = defineEmits<{
   (event: 'add', at?: number): void
   (event: 'leg', leg: Leg): void
 }>()
-const zoom = ref(1)
-const scale = computed(() => [68, 100, 154][zoom.value])
+const scale = 154
 const hours = Array.from({ length: 25 }, (_, i) => clock(i * 60))
 const pad = 32
-const rows = computed(() => railLayout(props.items, props.day, scale.value))
-const links = computed(() => railLinks(rows.value, props.legs, scale.value))
+const rows = computed(() => railLayout(props.items, props.day, scale))
+const links = computed(() => railLinks(rows.value, props.legs, scale))
 const count = computed(() => Math.max(1, ...rows.value.map((r) => r.lane + 1)))
 const pitch = computed(() => (count.value >= 3 ? 48 : count.value === 2 ? 55 : 74))
 const visibleRows = computed(() => Math.min(props.short ? 2 : 3, count.value))
 const laneTop = (lane: number) => 34 + lane * pitch.value
-const trackWidth = computed(() => 24 * scale.value + pad * 2 + 24)
+const trackWidth = 24 * scale + pad * 2 + 24
 const selected = computed(() => rows.value.find((r) => r.item.id === props.active))
 const current = computed(() => selected.value?.item)
 const cover = computed(() => current.value?.photos?.[0])
 const { source, failed } = usePhotoSources(() => (cover.value ? [cover.value] : []))
-const travel = computed(() => props.legs.reduce((total, l) => total + (l.duration || 0), 0))
 const summary = computed(() => {
   const row = selected.value
   if (!row) return ''
@@ -76,8 +73,8 @@ function locate() {
   pendingLocate = !props.shown
   if (pendingLocate) return
   const row = selected.value
-  const x = row ? row.left + Math.min(row.width / 2, props.width * 0.37) : scale.value * 9
-  const wanted = clamp(pad + x - props.width / 2, 0, trackWidth.value - props.width)
+  const x = row ? row.left + Math.min(row.width / 2, props.width * 0.37) : scale * 9
+  const wanted = clamp(pad + x - props.width / 2, 0, trackWidth - props.width)
   left.value = wanted === left.value ? wanted + 0.01 : wanted
   const y = Math.max(0, (row?.lane || 0) - visibleRows.value + 1) * pitch.value
   top.value = y === top.value ? y + 0.01 : y
@@ -95,7 +92,6 @@ watch(
     () => props.width,
     visibleRows,
     count,
-    scale,
     () => props.active,
     () => selected.value?.left,
     () => selected.value?.lane,
@@ -106,8 +102,7 @@ watch(
 let ignoreUntil = 0
 function pick(id: string) {
   if (Date.now() < ignoreUntil) return
-  if (id === props.active) emit('expand')
-  else emit('pick', id)
+  emit('pick', id)
 }
 function slot(at: number) {
   if (props.canEdit && Date.now() >= ignoreUntil) emit('add', at)
@@ -128,7 +123,7 @@ function drag(event: any) {
   function move(e: MouseEvent) {
     if (!moved && Math.abs(e.clientX - origin) < 5) return
     moved = true
-    left.value = clamp(start + origin - e.clientX, 0, trackWidth.value - props.width)
+    left.value = clamp(start + origin - e.clientX, 0, trackWidth - props.width)
   }
   function release() {
     if (moved) ignoreUntil = Date.now() + 220
@@ -145,15 +140,6 @@ onUnmounted(() => cleanup())
 </script>
 <template>
   <view class="mobile-calendar">
-    <view class="day-row">
-      <text class="bold">第 {{ dayIndex }} 天</text>
-      <text class="sub">{{ items.length }} 项{{ travel ? ' · 交通约 ' + travel + ' 分' : '' }}</text>
-      <text v-if="count > visibleRows" class="sub">↕ {{ count }} 行</text>
-      <button class="density" aria-label="切换时间轴缩放" @tap="zoom = (zoom + 1) % 3">
-        <VoyageIcon name="arrow-up-down" :size="14" class="rotate" />
-        {{ ['紧凑', '标准', '详细'][zoom] }}
-      </button>
-    </view>
     <scroll-view
       scroll-x
       :scroll-y="count > visibleRows"
@@ -257,6 +243,7 @@ onUnmounted(() => cleanup())
         <view class="truncate bold">{{ current.title || '未命名安排' }}</view>
         <view class="truncate sub">{{ summary }}</view>
       </view>
+      <text v-if="count > visibleRows" class="sub">↕ {{ count }} 行</text>
       <VoyageIcon name="chevron-up" :size="16" />
     </button>
     <view v-else class="empty-day">
@@ -268,35 +255,15 @@ onUnmounted(() => cleanup())
 .mobile-calendar {
   background: white;
 }
-.day-row,
 .name,
 .transfer,
 .thumb {
   display: flex;
   align-items: center;
 }
-.day-row {
-  height: 38px;
-  padding: 0 16px;
-  gap: 9px;
-  font-size: 17px;
-}
 .sub {
   font-size: 12px;
   color: #536d65;
-}
-.density {
-  height: 31px;
-  font-size: 12px;
-  margin-left: auto;
-  background: #edf5f0;
-  color: var(--teal);
-  padding: 0 11px;
-  gap: 4px;
-  border-radius: 18px;
-}
-.rotate {
-  transform: rotate(90deg);
 }
 .day-rail {
   width: 100%;
@@ -429,19 +396,19 @@ onUnmounted(() => cleanup())
 .summary {
   display: flex;
   width: calc(100% - 28px);
-  margin: 6px 14px 0;
+  margin: 5px 14px 12px;
   padding: 7px 11px 7px 8px;
   background: #eef5f1;
   text-align: left;
   border-radius: 15px;
-  height: 58px;
+  height: 54px;
   gap: 10px;
   line-height: 1.5;
   font-size: 15px;
 }
 .thumb {
-  width: 42px;
-  height: 42px;
+  width: 38px;
+  height: 38px;
   flex: none;
   border-radius: 10px;
   justify-content: center;

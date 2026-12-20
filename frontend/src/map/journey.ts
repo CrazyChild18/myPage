@@ -243,32 +243,3 @@ export function projectRoute(points: Point[], lines: Route[], w: number, h: numb
   })
   return { pins, pieces }
 }
-
-// Precompute lengths once per tour step. Never animate across an unknown section.
-export function tourPath(lines: Route[]) {
-  const pieces: { a: Coord; b: Coord; length: number; start: number }[] = []
-  let total = 0
-  for (const { path } of lines) {
-    for (let i = 1; i < path.length; i++) {
-      const a = path[i - 1],
-        b = path[i]
-      const length = Math.hypot(b[0] - a[0], wrap(b[1] - a[1]) * Math.cos(((a[0] + b[0]) * rad) / 2))
-      if (!length) continue
-      pieces.push({ a, b, length, start: total })
-      total += length
-    }
-  }
-  if (!total) return
-  return (progress: number) => {
-    const d = Math.min(1, Math.max(0, progress)) * total
-    const { a, b, length, start } =
-      pieces.find((p) => p.start + p.length >= d) || pieces[pieces.length - 1]
-    const t = (d - start) / length
-    const lat = a[0] + (b[0] - a[0]) * t
-    return {
-      lat,
-      lng: wrap(a[1] + wrap(b[1] - a[1]) * t),
-      angle: Math.atan2(a[0] - b[0], wrap(b[1] - a[1]) * Math.cos(lat * rad)) / rad + 45,
-    }
-  }
-}

@@ -182,4 +182,25 @@ async function makeCover(file: Attachment) {
 .file-title {
   font-size: 14px;
 }
+
+/* #ifdef H5 */
+@media (min-width: 921px) {
+  .file {
+    padding: 9px;
+    border-radius: 19px;
+    border-color: var(--hairline);
+    transition: background-color 0.16s ease-out;
+  }
+  .file:hover {
+    background: #f4f8f6;
+  }
+  .thumb {
+    border-radius: 13px;
+    background: #eef4f1;
+  }
+  .file-title {
+    font-size: 15px;
+  }
+}
+/* #endif */
 </style>

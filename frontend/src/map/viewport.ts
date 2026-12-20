@@ -2,9 +2,7 @@
 export function viewport(holder: HTMLElement) {
   const slot = holder.parentElement?.querySelector<HTMLElement>('.map-safe')
   const width = slot?.offsetWidth || holder.clientWidth
-  const toolbar = holder.parentElement?.querySelector<HTMLElement>('.journey')
-  const topInset = toolbar?.offsetHeight ? toolbar.offsetTop + toolbar.offsetHeight : 0
-  return { width, center: (slot?.offsetLeft || 0) + width / 2, topInset }
+  return { width, center: (slot?.offsetLeft || 0) + width / 2 }
 }
 
 const rad = Math.PI / 180
@@ -13,7 +11,7 @@ export function camera(
   points: { lat: number; lng: number }[],
   width: number,
   height: number,
-  safe: { width: number; center: number; topInset?: number },
+  safe: { width: number; center: number },
   level?: number,
   fractional = false,
 ) {
@@ -29,9 +27,7 @@ export function camera(
   const mobile = width <= 920
   const span = Math.min(
     Math.max(80, safe.width - 132) / (east - west),
-    mobile
-      ? Math.max(26, height - (safe.topInset ? 244 : 176)) / (north - south)
-      : Math.max(80, height - 256) / (north - south),
+    mobile ? Math.max(26, height - 122) / (north - south) : Math.max(80, height - 256) / (north - south),
   )
   const fit = Math.log2(span / 256)
   const zoom =

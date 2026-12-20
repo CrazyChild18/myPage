@@ -142,4 +142,47 @@ function goProfile() {
     display: none;
   }
 }
+
+/* #ifdef H5 */
+@media (min-width: 921px) {
+  .topbar {
+    background: var(--glass);
+    backdrop-filter: var(--glass-filter);
+    border-color: var(--hairline);
+  }
+  .nav-links {
+    margin-left: 18px;
+    align-items: center;
+    background: var(--control);
+    padding: 3px;
+    height: 40px;
+    border-radius: var(--pill);
+    gap: 1px;
+  }
+  .nav-links button {
+    padding: 0 18px;
+    border-radius: var(--pill);
+    font-size: 14px;
+  }
+  .nav-links .on {
+    border: none;
+    background: white;
+    box-shadow: 0 1px 5px #14271c18;
+  }
+  .profile {
+    gap: 6px;
+    padding: 0 8px 0 3px;
+    border-radius: var(--pill);
+  }
+  .profile:hover {
+    background: var(--control) !important;
+  }
+  .wide .user {
+    gap: 0;
+  }
+  .wide {
+    gap: 16px;
+  }
+}
+/* #endif */
 </style>

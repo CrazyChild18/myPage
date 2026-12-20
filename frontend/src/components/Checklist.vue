@@ -221,4 +221,38 @@ function assign(id: string) {
 .entry .grow {
   overflow-wrap: anywhere;
 }
+
+/* #ifdef H5 */
+@media (min-width: 921px) {
+  .meter {
+    height: 6px;
+    background: var(--control);
+  }
+  .fill {
+    border-radius: 6px;
+  }
+  .header {
+    background: #f6f8f7;
+    color: var(--soft);
+    border: 0;
+    border-radius: 14px;
+  }
+  .entry,
+  .header {
+    padding: 14px 12px;
+  }
+  .entry:last-child {
+    border-bottom: none;
+  }
+  .entry:hover {
+    background: #f8faf9;
+  }
+  .box {
+    border-radius: 50%;
+    width: 22px;
+    height: 22px;
+    border-width: 1.5px;
+  }
+}
+/* #endif */
 </style>

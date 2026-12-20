@@ -291,9 +291,10 @@ function visitNewTrip(slug: string) {
   visible.value = false
   open('workspace', slug)
 }
+defineExpose({ show })
 </script>
 <template>
-  <view v-if="!visible" class="chat-fab" :class="{ inTrip: !!trip }">
+  <view v-if="!visible" class="chat-fab">
     <button class="primary" aria-label="打开旅行助手" @tap="show">
       <VoyageIcon name="sparkles" :size="21" />
       <text class="desktop">旅行助手</text>
@@ -560,15 +561,6 @@ function visitNewTrip(slug: string) {
   justify-content: flex-start;
 }
 @media (max-width: 700px) {
-  .chat-fab {
-    bottom: calc(18px + env(safe-area-inset-bottom));
-    right: 16px;
-  }
-
-  .chat-fab button {
-    width: 49px;
-    padding: 0;
-  }
   .chat-panel {
     height: 88vh;
     height: 88dvh;
@@ -578,17 +570,62 @@ function visitNewTrip(slug: string) {
   }
 }
 @media (max-width: 920px) {
-  .chat-fab.inTrip {
-    right: 16px;
-    bottom: calc(var(--trip-bottom) + 14px);
-  }
-  .chat-fab.inTrip button {
-    width: 46px;
-    height: 46px;
-    padding: 0;
-  }
-  .chat-fab.inTrip text {
+  .chat-fab {
     display: none;
   }
 }
+
+/* #ifdef H5 */
+@media (min-width: 921px) {
+  .chat-mask {
+    padding: 14px;
+    background: #132e251e;
+    backdrop-filter: none;
+  }
+  .chat-panel {
+    border-radius: 28px;
+    overflow: hidden;
+    background: var(--glass);
+    backdrop-filter: var(--glass-filter);
+    border: 1px solid #fff;
+    box-shadow: var(--floating);
+  }
+  .chat-head,
+  .composer {
+    background: #ffffff99;
+  }
+  .chat-head {
+    gap: 3px;
+  }
+  .chat-head .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .chat-head .avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 15px;
+  }
+  .intro {
+    margin: 24px 5px 18px;
+  }
+  .bubble {
+    border-radius: 19px 19px 19px 6px;
+    box-shadow: 0 1px 4px #102e2408;
+  }
+  .bubble.user {
+    border-radius: 19px 19px 6px 19px;
+  }
+  .composer .field {
+    border-radius: 22px;
+    background: white;
+  }
+  .chat-fab button {
+    height: 48px;
+    box-shadow:
+      0 5px 15px #103b2e24,
+      inset 0 1px 1px #ffffff4d;
+  }
+}
+/* #endif */
 </style>

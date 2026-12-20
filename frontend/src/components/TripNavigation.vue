@@ -6,6 +6,7 @@ import { sections, type Section } from '@/stores/sections'
 import { open } from '@/utils/ui'
 import { formatDateRange } from '@/utils/format'
 import Topbar from './Topbar.vue'
+import AssistantTrigger from './AssistantTrigger.vue'
 import VoyageIcon from './VoyageIcon.vue'
 defineOptions({ options: { virtualHost: true } })
 const props = defineProps<{
@@ -20,7 +21,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (e: 'select', section: Section): void
-  (e: 'leave' | 'edit' | 'cancel' | 'save' | 'routes' | 'refresh'): void
+  (e: 'leave' | 'edit' | 'cancel' | 'save' | 'routes' | 'refresh' | 'assistant'): void
 }>()
 const actions = computed(() => [
   { key: 'settings', icon: 'users', label: '成员与行程设置' },
@@ -60,6 +61,10 @@ function run(key: string) {
   else if (key === 'refresh') emit('refresh')
   else open(key, props.trip.slug)
 }
+function openAssistant() {
+  close()
+  emit('assistant')
+}
 function select(section: Section) {
   close()
   emit('select', section)
@@ -93,10 +98,12 @@ onUnmounted(() => {
       <view class="grow trip-title">
         <view class="subhead truncate">{{ trip?.title || '行程工作区' }}</view>
         <view v-if="trip" class="small truncate">
-          {{ formatDateRange(trip.start_date, trip.end_date) }} · {{ trip.day_count }} 天
+          {{ formatDateRange(trip.start_date, trip.end_date) }}
+          <text class="trip-length">· {{ trip.day_count }} 天</text>
         </view>
       </view>
       <view v-if="trip" class="row tools">
+        <AssistantTrigger @open="openAssistant" />
         <template v-if="editing">
           <text class="small pending">{{ pending }} 项变更</text>
           <button class="outline cancel" :disabled="saving" @tap="emit('cancel')">取消</button>
@@ -322,6 +329,9 @@ onUnmounted(() => {
   }
 }
 @media (max-width: 360px) {
+  .trip-length {
+    display: none;
+  }
   .tools,
   .header-row {
     gap: 2px;
@@ -336,4 +346,49 @@ onUnmounted(() => {
     padding: 0 7px;
   }
 }
+
+/* #ifdef H5 */
+@media (min-width: 921px) {
+  .trip-nav {
+    background: var(--control);
+    padding: 3px;
+    height: 42px;
+    top: calc((var(--nav) - 42px) / 2);
+  }
+  .trip-nav .chosen {
+    box-shadow: 0 1px 5px #143d2b1c;
+  }
+  .edit,
+  .save,
+  .cancel {
+    height: 39px;
+  }
+  .tools {
+    gap: 6px;
+  }
+  .members {
+    padding: 0 10px;
+    border-radius: var(--pill);
+    color: var(--soft);
+  }
+  .menu {
+    padding: 6px;
+    border: 1px solid #ffffffde;
+    background: var(--glass);
+    backdrop-filter: var(--glass-filter);
+    box-shadow: var(--floating);
+    animation: appear 0.16s ease-out;
+  }
+  .menu button {
+    height: 39px;
+  }
+  .menu button:last-child {
+    margin-top: 4px;
+    background: #ebf4f0;
+  }
+  .menu button:last-child:hover {
+    background: #dcefe6;
+  }
+}
+/* #endif */
 </style>

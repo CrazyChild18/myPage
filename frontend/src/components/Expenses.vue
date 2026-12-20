@@ -350,4 +350,47 @@ function closeManager() {
     font-size: 12px;
   }
 }
+
+/* #ifdef H5 */
+@media (min-width: 921px) {
+  .amount,
+  .price,
+  .bar,
+  .day-name {
+    font-variant-numeric: tabular-nums;
+  }
+  .totals {
+    background: linear-gradient(155deg, #e9f5ef, white 54%);
+  }
+  .totals .click {
+    padding: 8px 10px;
+    border-radius: 12px;
+    margin: -4px -10px;
+  }
+  .totals .accent {
+    background: #def0e7;
+  }
+  .totals .click:hover,
+  .entry:hover {
+    background: #edf5f0;
+  }
+  .entry {
+    padding: 14px 10px;
+    margin: 0 -10px;
+    border-radius: 15px;
+    transition: background 0.15s ease-out;
+  }
+  .day-name {
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .fill-bar {
+    border-radius: 9px 9px 3px 3px;
+    background: linear-gradient(#459178, #84b49e);
+  }
+  .ring {
+    box-shadow: 0 3px 12px #1664500d;
+  }
+}
+/* #endif */
 </style>

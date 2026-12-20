@@ -23,14 +23,11 @@ const emit = defineEmits<{
   (event: 'leg', leg: Leg): void
   (event: 'adjust', id: string, time: string, end: string): void
 }>()
-const density = ref(clamp(Math.round(Number(uni.getStorageSync('vp-density')) || 2), 1, 3))
-const names = ['紧凑', '标准', '详细']
-const pixelsPerHour = [42, 62, 100]
-const scale = computed(() => pixelsPerHour[density.value - 1] / 60)
+const scale = 100 / 60
 const pad = 24
-const rows = computed(() => blocksFor(props.items, props.day, scale.value))
+const rows = computed(() => blocksFor(props.items, props.day, scale))
 type Block = ReturnType<typeof blocksFor>[number]
-const total = computed(() => 1440 * scale.value + pad * 2 + 20)
+const total = 1440 * scale + pad * 2 + 20
 const hours = Array.from({ length: 25 }, (_, n) => clock(n * 60))
 const duration = computed(() => props.legs.reduce((sum, l) => sum + (l.duration || 0), 0))
 const now = ref(new Date())
@@ -42,8 +39,8 @@ const top = ref(0),
   target = ref(0),
   height = ref(450)
 const fraction = computed(() => ({
-  top: (100 * top.value) / total.value + '%',
-  height: 100 * Math.min(1, height.value / total.value) + '%',
+  top: (100 * top.value) / total + '%',
+  height: 100 * Math.min(1, height.value / total) + '%',
 }))
 const owner = getCurrentInstance()
 let viewportY = 0,
@@ -65,45 +62,18 @@ function measure(done?: () => void) {
   })
 }
 function scrollTo(y: number) {
-  const value = clamp(y, 0, total.value - height.value)
+  const value = clamp(y, 0, total - height.value)
   target.value = value === target.value ? value + 0.01 : value
 }
 function locate(id = props.active, force = false) {
   const selected = rows.value.find((b) => b.item.id === id) || rows.value[0]
   if (!selected) {
-    scrollTo(pad + 8 * 60 * scale.value)
+    scrollTo(pad + 8 * 60 * scale)
     return
   }
   const y = pad + selected.top
   if (force || y < top.value + 12 || y + selected.height > top.value + height.value - 12)
     scrollTo(y - (force ? 42 : Math.max(22, (height.value - selected.height) / 2)))
-}
-function densityMenu() {
-  uni.showActionSheet({
-    itemList: names.map((s, i) => s + (i + 1 === density.value ? ' · 当前' : '')),
-    success: ({ tapIndex }) => {
-      const minute = (top.value + height.value / 2 - pad) / scale.value
-      const previous = density.value
-      density.value = tapIndex + 1
-      uni.setStorage({ key: 'vp-density', data: density.value })
-      nextTick(() => {
-        const row = rows.value.find((r) => r.item.id === props.active)
-        const center = minute * scale.value + pad - height.value / 2
-        const showActive =
-          row &&
-          (Math.abs(minute - (row.start + row.end) / 2) * pixelsPerHour[previous - 1]) / 60 <=
-            height.value / 2
-        scrollTo(
-          showActive
-            ? Math.min(
-                pad + row.top - 30,
-                Math.max(center, pad + row.top + row.height - height.value + 28),
-              )
-            : center,
-        )
-      })
-    },
-  })
 }
 function links() {
   const byId = new Map(rows.value.map((r) => [r.item.id, r]))
@@ -197,7 +167,7 @@ function blank(e: any) {
   if (!props.canEdit || blocked()) return
   const y = clientY(e)
   measure(() => {
-    const at = clamp(Math.floor((y - viewportY + top.value - pad) / scale.value / 15) * 15, 0, 1425)
+    const at = clamp(Math.floor((y - viewportY + top.value - pad) / scale / 15) * 15, 0, 1425)
     if (Number.isFinite(at)) emit('add', at)
   })
 }
@@ -216,7 +186,7 @@ const preview = computed(() => {
     r = rows.value.find((r) => r.item.id === d?.id)
   if (!d || !r) return
   const value = dragged(r.item, d.action, d.delta)
-  const changed = blocksFor([{ ...r.item, ...value }], props.day, scale.value)[0]
+  const changed = blocksFor([{ ...r.item, ...value }], props.day, scale)[0]
   return { ...changed, value }
 })
 let scrubbing = false,
@@ -248,7 +218,7 @@ function scrub(e: any) {
   measure(() => seek(y))
 }
 function seek(y: number) {
-  scrollTo(((y - railY) / railH) * total.value - height.value / 2)
+  scrollTo(((y - railY) / railH) * total - height.value / 2)
 }
 function track(e: any) {
   const y = clientY(e)
@@ -259,7 +229,7 @@ function track(e: any) {
   const d = drag.value
   if (!d) return
   const update = () => {
-    d.delta = (y - d.origin + top.value - d.scroll) / scale.value
+    d.delta = (y - d.origin + top.value - d.scroll) / scale
   }
   update()
   clearInterval(scrollTimer)
@@ -470,10 +440,6 @@ function legTap(l: Leg) {
     </view>
     <view class="calendar-foot row">
       <text class="summary truncate grow">{{ summary }}</text>
-      <button class="density" aria-label="时间缩放" @tap="densityMenu">
-        <VoyageIcon name="arrow-up-down" :size="14" />
-        {{ names[density - 1] }}
-      </button>
       <button v-if="canEdit" class="add" @tap="emit('add')">
         <VoyageIcon name="plus" :size="16" />
         添加安排
@@ -854,21 +820,6 @@ function legTap(l: Leg) {
   .leg {
     font-size: 11px;
     gap: 3px;
-  }
-}
-@media (max-width: 920px) {
-  .calendar-foot {
-    padding-right: 57px;
-  }
-}
-@media (max-width: 370px) {
-  .calendar-foot button {
-    font-size: 12px;
-    padding: 0 4px;
-    gap: 2px;
-  }
-  .calendar-foot .summary {
-    font-size: 11px;
   }
 }
 </style>

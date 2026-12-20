@@ -4,6 +4,7 @@ import { feature } from 'topojson-client'
 import type { Topology, GeometryCollection } from 'topojson-specification'
 import landData from 'world-atlas/land-50m.json'
 import { viewport } from './viewport'
+import { transformMap } from './gesture'
 import { paint, pointLabel, pointColor, stationLabel, fitPath, type Point, type Route } from './journey'
 const world = landData as unknown as Topology<{ land: GeometryCollection }>
 const land = feature(world, world.objects.land)
@@ -48,9 +49,8 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     const safe = viewport(holder)
     scale = Math.min(
       Math.max(100, safe.width - 136) / (right - left || 0.0001),
-      Math.max(width <= 920 ? 26 : 100, height - (width <= 920 ? (safe.topInset ? 244 : 176) : 255)) /
-        (bottom - top || 0.0001),
-      width <= 920 ? 1500000 : 350000,
+      Math.max(width <= 920 ? 26 : 100, height - (width <= 920 ? 122 : 255)) / (bottom - top || 0.0001),
+      1500000,
     )
     x = safe.center - (scale * (left + right)) / 2
     y = height / 2 - (width <= 920 ? 0 : 32) - (scale * (top + bottom)) / 2
@@ -161,11 +161,7 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
         safe.center -
         safe.width / 2
       const top = [pt.y - 50, pt.y + 24].find((t) => {
-        if (
-          t < (width <= 920 ? (safe.topInset ? safe.topInset + 4 : 55) : 70) ||
-          t > height - (width <= 920 ? 78 : 85)
-        )
-          return false
+        if (t < (width <= 920 ? 6 : 70) || t > height - (width <= 920 ? 62 : 85)) return false
         if (labels.some((r) => r.left < left + w && left < r.left + r.width && Math.abs(r.top - t) < 29))
           return false
         return !located.some(
@@ -199,38 +195,63 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     draw()
   })
   resize.observe(holder)
-  let drag: { id: number; px: number; py: number; x: number; y: number } | null = null
+  const pointers = new Map<number, { x: number; y: number }>()
+  let tap: { x: number; y: number } | undefined
+  // Defer selection until the browser click. Moving the sheet on pointerup
+  // would let the following touch-generated click hit a newly exposed button.
+  let pendingSelection: string | undefined
+  canvas.onclick = () => {
+    const id = pendingSelection
+    pendingSelection = undefined
+    if (id) select(id)
+  }
+  const local = (e: PointerEvent) => {
+    const box = canvas.getBoundingClientRect()
+    return { x: e.clientX - box.left, y: e.clientY - box.top }
+  }
   canvas.onpointerdown = (e) => {
-    if (drag || e.button !== 0) return
-    drag = { id: e.pointerId, px: e.clientX, py: e.clientY, x, y }
+    pendingSelection = undefined
+    if (e.button !== 0 || pointers.size >= 2) return
+    const pt = local(e)
+    tap = pointers.size ? undefined : pt
+    pointers.set(e.pointerId, pt)
     canvas.setPointerCapture(e.pointerId)
     canvas.style.cursor = 'grabbing'
   }
   canvas.onpointermove = (e) => {
-    if (!drag || drag.id !== e.pointerId) return
-    x = drag.x + e.clientX - drag.px
-    y = drag.y + e.clientY - drag.py
+    const prev = pointers.get(e.pointerId)
+    if (!prev) return
+    const next = local(e)
+    if (tap && Math.hypot(next.x - tap.x, next.y - tap.y) > 6) tap = undefined
+    const other = [...pointers.values()].find((p) => p !== prev)
+    const camera = transformMap({ x, y, scale }, prev, next, other)
+    x = camera.x
+    y = camera.y
+    scale = camera.scale
+    pointers.set(e.pointerId, next)
     draw()
   }
-  canvas.onlostpointercapture = () => {
-    drag = null
-    canvas.style.cursor = 'grab'
+  function release(e: PointerEvent) {
+    if (!pointers.delete(e.pointerId)) return
+    tap = undefined
+    if (!pointers.size) canvas.style.cursor = 'grab'
   }
+  canvas.onpointercancel = canvas.onlostpointercapture = release
   canvas.onpointerup = (e) => {
-    if (!drag || e.pointerId !== drag.id || Math.hypot(e.clientX - drag.px, e.clientY - drag.py) > 6)
-      return
-    const d = (pt: Located) => Math.hypot(pt.x - e.offsetX, pt.y - e.offsetY)
+    if (!pointers.has(e.pointerId)) return
+    const start = tap
+    release(e)
+    if (!start) return
+    const end = local(e)
+    if (Math.hypot(start.x - end.x, start.y - end.y) > 6) return
+    const d = (pt: Located) => Math.hypot(pt.x - end.x, pt.y - end.y)
     const close = located.filter((p) => d(p) < 22).sort((a, b) => d(a) - d(b))
     if (close.length) {
       const id = close[0].id
-      select(id === active ? close.find((p) => p.id !== id)?.id || id : id)
+      pendingSelection = id === active ? close.find((p) => p.id !== id)?.id || id : id
     }
   }
   return {
-    pixel(lat: number, lng: number) {
-      const [x, y] = projection([lng, lat])!
-      return { x, y }
-    },
     update(next: Point[], id: string, fit: boolean, routes: Route[]) {
       lines = routes
       const selected = id !== active && located.find((p) => p.id === id)
