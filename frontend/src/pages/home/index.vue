@@ -39,7 +39,6 @@ function photo(t: TripSummary) {
   return cover(t)
 }
 const auth = useAuthStore()
-const assistant = ref<InstanceType<typeof Assistant>>()
 const trips = ref<TripSummary[]>([]),
   loading = ref(true),
   error = ref(''),
@@ -117,7 +116,7 @@ function more(t: TripSummary) {
     itemList: options,
     success: async ({ tapIndex }) => {
       if (tapIndex === 0) open('new', t.slug)
-      if (tapIndex === 1) open('details', t.slug)
+      if (tapIndex === 1) open('workspace', t.slug, '&section=expenses')
       if (tapIndex === 3) open('settings', t.slug)
       if (tapIndex === 2 && (await confirm(options[2], t.title))) {
         try {
@@ -140,7 +139,7 @@ function showAll() {
 </script>
 <template>
   <view>
-    <Topbar @ask="assistant?.show()" />
+    <Topbar />
     <view class="container dashboard">
       <view class="spread title-row">
         <view class="row">
@@ -339,7 +338,7 @@ function showAll() {
     <!-- #ifdef H5 -->
     <Atlas v-if="atlas && ranked.length" :trips="ranked" @visit="visit" @close="atlas = false" />
     <!-- #endif -->
-    <Assistant ref="assistant" @refresh="load" />
+    <Assistant @refresh="load" />
   </view>
 </template>
 <style scoped lang="scss">

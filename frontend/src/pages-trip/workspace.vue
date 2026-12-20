@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, provide, nextTick } from 'vue'
+import { ref, computed, provide, nextTick, watch } from 'vue'
 import DayCalendar from '@/components/DayCalendar.vue'
 import { clock, modeNames, modeIcons, modes, type Leg } from '@/stores/calendar'
 import { useLegs } from '@/stores/legs'
@@ -9,17 +9,29 @@ import ItemPhotos from '@/components/ItemPhotos.vue'
 import RoutePlayer from '@/components/RoutePlayer.vue'
 import dayjs from 'dayjs'
 import { useItinerary } from '@/stores/itinerary'
-import { open, labels, itemIcon, itemType, typeIcon, money, toast, confirm } from '@/utils/ui'
-import { formatDateRange } from '@/utils/format'
+import { labels, itemIcon, itemType, typeIcon, money, toast, confirm } from '@/utils/ui'
+import { onLoad } from '@dcloudio/uni-app'
+import { initialSection, workspacePath, type Section } from '@/stores/sections'
+import TripNavigation from '@/components/TripNavigation.vue'
+import Expenses from '@/components/Expenses.vue'
+import Checklist from '@/components/Checklist.vue'
+import Attachments from '@/components/Attachments.vue'
 import VoyageIcon from '@/components/VoyageIcon.vue'
-import Topbar from '@/components/Topbar.vue'
 import Assistant from '@/components/Assistant.vue'
 import MapCanvas from '@/components/MapCanvas.vue'
 import Editor from '@/components/Editor.vue'
 import Modal from '@/components/Modal.vue'
+const section = ref<Section>('plan')
+const frozen = ref(false)
+const owner = ref('')
+const planMounted = ref(false)
+onLoad((opt) => {
+  section.value = opt?.item ? 'plan' : initialSection(opt?.section)
+  if (section.value === 'attachments') owner.value = String(opt?.owner || '')
+  planMounted.value = section.value === 'plan'
+})
 const {
   trip,
-  slug,
   error,
   canEdit,
   busy,
@@ -36,11 +48,11 @@ const {
   visible,
   current,
   pending,
-  dirty,
   choose,
   selectDay,
   start,
   cancel,
+  closeCleanEditor,
   save,
   leave,
   add,
@@ -49,7 +61,7 @@ const {
   reschedule,
   reconcile,
   write,
-} = useItinerary()
+} = useItinerary(() => frozen.value)
 const calendarDay = computed(() => !!date.value && date.value !== 'later')
 const canPlay = computed(
   () =>
@@ -63,7 +75,11 @@ const canPlay = computed(
 const leftClosed = ref(false),
   rightClosed = ref(false)
 const slotTime = ref<number>()
-const { legs, lines, refreshLegs } = useLegs(trip, visible, date)
+const { legs, lines, refreshLegs } = useLegs(
+  trip,
+  visible,
+  computed(() => (section.value === 'plan' ? date.value : '')),
+)
 const onward = computed(() => legs.value.find((l) => l.from === active.value))
 const selectedIndex = computed(() => visible.value.findIndex((i) => i.id === active.value) + 1)
 const nextStop = computed(() => visible.value.find((i) => i.id === onward.value?.to))
@@ -123,9 +139,7 @@ function addPhoto() {
   if (trip.value && current.value && !editing.value && canEdit.value && !busy.value && !offline.value)
     selectFile(trip.value, { type: 'itinerary_item', id: current.value.id }, 'photo')
 }
-const assistant = ref<InstanceType<typeof Assistant>>()
-const menu = ref(false),
-  drag = ref(''),
+const drag = ref(''),
   addMenu = ref(false)
 const tabs = ['timeline', 'map', 'detail']
 const dateLabel = (d: string) => (d ? dayjs(d).format('M月D日') : '日期待定')
@@ -164,12 +178,34 @@ const dayOptions = computed(() => [
 function selected(i: number) {
   selectDay(i === 0 ? '' : days.value[i - 1] || 'later')
 }
-function goto(page: string, extra = '') {
-  menu.value = false
-  open(page, slug.value, extra)
+function switchSection(next: Section, filter = '') {
+  if (next === 'plan') planMounted.value = true
+  owner.value = next === 'attachments' ? filter : ''
+  section.value = next
+  uni.pageScrollTo({ scrollTop: 0, duration: 0 })
+  // #ifdef H5
+  if (location.hash.startsWith('#/pages-trip/workspace?')) {
+    history.replaceState(history.state, '', workspacePath(location.hash, next, owner.value))
+  }
+  // #endif
+}
+function selectSection(next: Section) {
+  if (next === section.value || frozen.value || saving.value || busy.value || uploading.value) return
+  if (!closeCleanEditor()) return toast('请先保存行程或取消修改')
+  switchSection(next)
+}
+watch(editing, (value) => {
+  if (value && section.value !== 'plan') switchSection('plan')
+})
+function editExpenseItem(id: string) {
+  const item = items.value.find((i) => i.id === id)
+  if (!item || busy.value || !canEdit.value) return
+  switchSection('plan')
+  selectDay(item.date || 'later')
+  choose(id)
+  editSelected()
 }
 async function routes() {
-  menu.value = false
   if (
     trip.value &&
     (await confirm(
@@ -208,6 +244,7 @@ function shift(n: number) {
 }
 const timeText = (s: string) => s || '待定'
 function editSelected() {
+  if (section.value !== 'plan') switchSection('plan')
   rightClosed.value = false
   start()
   tab.value = current.value ? 'detail' : 'timeline'
@@ -221,83 +258,63 @@ function dropItem(i: number) {
 }
 </script>
 <template>
-  <view>
-    <Topbar compact :editing="editing" @leave="leave" @ask="assistant?.show()">
-      <view class="row">
-        <button class="icon-btn" aria-label="返回我的行程" @tap="leave">
-          <VoyageIcon name="arrow-left" :size="20" />
-        </button>
-        <view v-if="trip" class="grow trip-title">
-          <view class="subhead truncate">{{ trip.title }}</view>
-          <view class="small truncate">
-            {{ formatDateRange(trip.start_date, trip.end_date) }} · {{ trip.day_count }} 天
-          </view>
-        </view>
-        <view v-if="trip" class="row">
-          <template v-if="editing">
-            <text class="small desktop">{{ pending.length }} 项变更</text>
-            <button class="outline desktop" :disabled="saving" @tap="cancel">取消</button>
-            <button class="primary desktop" :disabled="!dirty || saving || conflict" @tap="save">
-              {{ saving ? '保存中…' : '保存行程' }}
-            </button>
-          </template>
-          <template v-else>
-            <button class="desktop members" @tap="goto('settings')">
-              <view class="avatars">
-                <view
-                  v-for="m in trip.members.slice(0, 4)"
-                  :key="m.id"
-                  class="avatar"
-                  :style="{ background: m.avatar_color }"
-                >
-                  {{ m.name.slice(-1) }}
-                </view>
-              </view>
-              <text>{{ trip.travelers }} 人</text>
-            </button>
-            <button
-              v-if="canEdit"
-              class="primary edit"
-              :disabled="busy || uploading"
-              @tap="editSelected"
-            >
-              <VoyageIcon name="pencil" :size="16" />
-              编辑
-            </button>
-            <button class="icon-btn" aria-label="更多操作" @tap="menu = true">
-              <VoyageIcon name="ellipsis" :size="22" />
-            </button>
-          </template>
-        </view>
-      </view>
-    </Topbar>
+  <view class="trip-shell">
+    <view class="trip-header">
+      <TripNavigation
+        :trip="trip"
+        :section="section"
+        :editing="editing"
+        :can-edit="canEdit"
+        :busy="busy || uploading || frozen"
+        :pending="pending.length"
+        :saving="saving"
+        :conflict="conflict"
+        @leave="leave"
+        @edit="editSelected"
+        @select="selectSection"
+        @routes="routes"
+        @refresh="reload()"
+        @save="save"
+        @cancel="cancel"
+      />
+    </view>
     <view v-if="error" class="error spread">
       {{ error }}
       <button v-if="conflict" :disabled="saving" class="mini outline" @tap="reconcile">对比更新</button>
       <button v-else-if="!editing" class="mini outline" @tap="reload()">重试</button>
     </view>
-    <view v-if="trip" class="workspace" :class="{ editing, saving }">
-      <view class="spread navigation">
-        <view class="row links">
-          <button class="here">
-            <VoyageIcon name="route" />
-            行程规划
-          </button>
-          <button
-            v-for="(name, i) in ['费用', '清单', '附件']"
-            :key="i"
-            :disabled="editing"
-            @tap="goto('details', '&tab=' + i)"
-          >
-            <VoyageIcon :name="['wallet', 'list-checks', 'paperclip'][i]" :size="17" />
-            {{ name }}
-          </button>
-        </view>
-        <button class="desktop flat" :disabled="editing" @tap="goto('details')">
-          总费用 {{ money(trip.total) }}
-          <VoyageIcon name="chevron-right" :size="15" />
-        </button>
-      </view>
+    <view v-if="trip && section !== 'plan'" class="container resources">
+      <Expenses
+        v-if="section === 'expenses'"
+        :trip="trip"
+        :can-edit="canEdit"
+        :busy="busy"
+        @freeze="frozen = $event"
+        @edit-item="editExpenseItem"
+      />
+      <Checklist
+        v-if="section === 'checklist'"
+        :trip="trip"
+        :can-edit="canEdit"
+        :busy="busy"
+        @freeze="frozen = $event"
+      />
+      <Attachments
+        v-if="section === 'attachments'"
+        :trip="trip"
+        :can-edit="canEdit"
+        :busy="busy"
+        :initial-owner="owner"
+        @freeze="frozen = $event"
+        @refresh="reload()"
+      />
+    </view>
+    <view
+      v-if="trip && planMounted"
+      v-show="section === 'plan'"
+      class="workspace"
+      :class="{ editing, saving }"
+    >
       <view class="mobile segments switch">
         <button
           v-for="(name, i) in ['时间轴', '地图', editing ? '编辑' : '安排']"
@@ -306,9 +323,6 @@ function dropItem(i: number) {
           @tap="tab = tabs[i]"
         >
           {{ name }}
-        </button>
-        <button class="ask-inline" aria-label="打开旅行助手" @tap="assistant?.show()">
-          <VoyageIcon name="sparkles" :size="18" />
         </button>
       </view>
       <view
@@ -386,7 +400,7 @@ function dropItem(i: number) {
             :zone="trip.timezone"
             :editing="editing"
             :can-edit="canEdit"
-            :shown="!leftClosed"
+            :shown="section === 'plan' && !leftClosed"
             :tab="tab"
             :legs="legs"
             @pick="pickItem"
@@ -497,7 +511,7 @@ function dropItem(i: number) {
               <VoyageIcon name="chevron-right" />
             </view>
             <RoutePlayer
-              v-if="!editing && date && date !== 'later'"
+              v-if="section === 'plan' && !editing && date && date !== 'later'"
               :key="date"
               :items="visible"
               :active="active"
@@ -619,7 +633,7 @@ function dropItem(i: number) {
                   <button
                     v-if="attachments.length"
                     class="outline"
-                    @tap="goto('details', '&tab=2&owner=' + current.id)"
+                    @tap="switchSection('attachments', current.id)"
                   >
                     <VoyageIcon name="paperclip" />
                     {{ attachments.length }} 份附件
@@ -642,45 +656,15 @@ function dropItem(i: number) {
               </view>
             </view>
           </scroll-view>
-          <view v-if="!editing && current" class="detail-actions" :class="{ 'read-only': !canEdit }">
-            <button v-if="canEdit" class="tinted grow" :disabled="busy || uploading" @tap="start">
+          <view v-if="!editing && current && canEdit" class="detail-actions">
+            <button class="tinted grow" :disabled="busy || uploading" @tap="start">
               <VoyageIcon name="pencil" :size="16" />
               编辑此安排
-            </button>
-            <button class="primary desktop grow" aria-label="打开旅行助手" @tap="assistant?.show()">
-              <VoyageIcon name="sparkles" :size="18" />
-              旅行助手
             </button>
           </view>
         </view>
       </view>
-      <view class="mobile editor-footer" v-if="editing">
-        <button class="outline" :disabled="saving" @tap="cancel">取消</button>
-        <button class="primary grow" :disabled="!dirty || saving || conflict" @tap="save">
-          {{ saving ? '正在保存…' : '保存行程 · ' + pending.length }}
-        </button>
-      </view>
     </view>
-    <Modal v-if="menu" title="行程选项" @close="menu = false">
-      <view class="flex-col">
-        <button class="outline" @tap="goto('settings')">
-          <VoyageIcon name="users" />
-          成员与行程设置
-        </button>
-        <button class="outline" @tap="goto('new')">
-          <VoyageIcon name="copy" />
-          复制行程
-        </button>
-        <button class="outline" @tap="goto('pdf')">
-          <VoyageIcon name="file-down" />
-          完整行程 PDF
-        </button>
-        <button v-if="canEdit" class="outline" @tap="routes">
-          <VoyageIcon name="route" />
-          重新计算交通路线
-        </button>
-      </view>
-    </Modal>
     <Modal
       v-if="addMenu"
       :title="slotTime === undefined ? '添加安排' : clock(slotTime) + ' 添加安排'"
@@ -698,37 +682,24 @@ function dropItem(i: number) {
         </button>
       </view>
     </Modal>
-    <Assistant
-      v-if="trip"
-      ref="assistant"
-      :trip="trip"
-      :docked="editing || (!!current && !rightClosed)"
-      mobile-docked
-      :editing="editing"
-      @refresh="reload()"
-    />
+    <Assistant v-if="trip" :trip="trip" :editing="editing || frozen" @refresh="reload()" />
   </view>
 </template>
 <style scoped lang="scss">
-.navigation {
-  padding: 0 24px;
-  background: white;
-  border-bottom: 1px solid var(--line);
-  height: 54px;
+.trip-shell {
+  --trip-bottom: 0px;
+  --trip-top: calc(var(--nav) + 1px + var(--status-bar-height, 0px));
+  /* #ifdef MP-WEIXIN */
+  --trip-top: calc(var(--nav) + 40px + var(--status-bar-height, 0px));
+  /* #endif */
 }
-.links {
-  height: 100%;
-  gap: 12px;
+.trip-header {
+  position: sticky;
+  top: 0;
+  z-index: 80;
 }
-.links button {
-  height: 100%;
-  border-radius: 0;
-  color: var(--soft);
-  padding: 0 12px;
-}
-.links .here {
-  border-bottom: 3px solid var(--teal);
-  color: var(--teal);
+.resources {
+  padding: 26px 0 110px;
 }
 .panels {
   --edge: 18px;
@@ -738,7 +709,7 @@ function dropItem(i: number) {
   --east: calc(var(--edge) + var(--details));
   position: relative;
   isolation: isolate;
-  height: calc(100vh - var(--nav) - 55px);
+  height: calc(100vh - var(--trip-top));
   min-height: 520px;
   overflow: hidden;
 }
@@ -1020,7 +991,8 @@ function dropItem(i: number) {
     left: var(--edge);
     width: var(--timeline);
   }
-  .detail {
+  .panel.detail {
+    bottom: 84px;
     right: var(--edge);
     width: var(--details);
   }
@@ -1074,50 +1046,6 @@ function dropItem(i: number) {
     padding-bottom: 12px;
   }
 }
-@media (min-width: 1150px) {
-  .panels {
-    height: calc(100vh - var(--nav) - 1px);
-  }
-  .navigation {
-    position: absolute;
-    top: calc((var(--nav) - 43px) / 2);
-    height: 43px;
-    left: 48%;
-    transform: translateX(-50%);
-    padding: 4px;
-    background: #edf2ef;
-    border: 0;
-    border-radius: 24px;
-  }
-  .links {
-    gap: 1px;
-  }
-  .links button {
-    border-radius: 21px;
-    font-size: 13px;
-  }
-  .links .here {
-    background: white;
-    box-shadow: 0 1px 4px #20493418;
-    border: none;
-  }
-  .navigation > .flat,
-  .members .avatars {
-    display: none;
-  }
-  .trip-title {
-    max-width: calc(48vw - 481px);
-    margin-right: auto;
-  }
-  .members {
-    padding: 0 4px;
-  }
-}
-@media (min-width: 1150px) and (max-width: 1299px) {
-  .trip-title {
-    max-width: 230px;
-  }
-}
 @media (min-width: 921px) and (max-width: 1149px) {
   .panels {
     --edge: 10px;
@@ -1129,9 +1057,6 @@ function dropItem(i: number) {
   .detail-in {
     padding: 16px 14px;
   }
-  .members {
-    display: none;
-  }
 }
 @media (max-width: 920px) {
   .placard {
@@ -1139,8 +1064,11 @@ function dropItem(i: number) {
     width: calc(100% - 26px);
     padding: 11px 13px;
   }
-  .editor-footer {
-    display: flex;
+  .trip-shell {
+    --trip-bottom: calc(62px + env(safe-area-inset-bottom, 0px));
+  }
+  .resources {
+    padding: 16px 0 calc(var(--trip-bottom) + 84px);
   }
   .desktop {
     display: none !important;
@@ -1148,16 +1076,11 @@ function dropItem(i: number) {
   .panels {
     display: block;
     height: auto;
-    padding: 12px 14px 120px;
+    padding: 12px 14px calc(var(--trip-bottom) + 84px);
     min-height: 0;
   }
   .panel {
     height: auto;
-  }
-  .switch .ask-inline {
-    flex: none;
-    width: 42px;
-    color: var(--teal);
   }
   .switch {
     display: flex;
@@ -1176,51 +1099,19 @@ function dropItem(i: number) {
     display: none;
   }
   .single-day.show-timeline {
-    padding-bottom: 0;
+    padding-bottom: calc(var(--trip-bottom) + 8px);
   }
   .timeline.daily {
-    height: calc(100vh - var(--nav) - 146px - env(safe-area-inset-bottom, 0px));
-    min-height: 320px;
-  }
-  .editing .timeline.daily {
-    height: calc(100vh - var(--nav) - 198px - env(safe-area-inset-bottom, 0px));
+    height: calc(100vh - var(--trip-top) - var(--trip-bottom) - 74px);
+    min-height: 282px;
   }
   .body {
     height: auto;
     flex: none;
   }
   .map-area {
-    height: calc(100vh - 280px);
-    min-height: 340px;
-  }
-  .navigation {
-    height: 49px;
-    padding: 0 12px;
-  }
-  .links {
-    justify-content: space-between;
-    width: 100%;
-    gap: 2px;
-  }
-  .links button {
-    font-size: 13px;
-    padding: 0 4px;
-    gap: 4px;
-  }
-  .edit {
-    padding: 0 11px;
-    height: 37px;
-  }
-  .editor-footer {
-    position: fixed;
-    left: 0;
-    bottom: 0;
-    right: 0;
-    gap: 12px;
-    z-index: 20;
-    background: white;
-    border-top: 1px solid var(--line);
-    padding: 12px 18px calc(12px + env(safe-area-inset-bottom));
+    height: calc(100vh - var(--trip-top) - var(--trip-bottom) - 136px);
+    min-height: 305px;
   }
   .detail-scroll {
     height: auto;
@@ -1229,9 +1120,6 @@ function dropItem(i: number) {
   .detail-actions {
     border: 0;
     padding: 0 14px 18px;
-  }
-  .detail-actions.read-only {
-    display: none;
   }
 }
 </style>

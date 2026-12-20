@@ -54,12 +54,12 @@ export function changes(before: Item[], after: Item[]) {
   for (const id of prior.keys()) commands.push({ op: 'delete', id })
   return commands
 }
-export function useItinerary() {
+export function useItinerary(freeze: () => boolean = () => false) {
   const editing = ref(false),
     saving = ref(false),
     conflict = ref(false),
     tab = ref('timeline')
-  const state = useTrip(() => editing.value || saving.value)
+  const state = useTrip(() => editing.value || saving.value || freeze())
   const { trip, canEdit, error, reload, storageKey } = state
   const draft = ref<Item[]>([]),
     snapshot = ref<Item[]>([]),
@@ -229,6 +229,11 @@ export function useItinerary() {
     await persisted
     await cache(key.value, null).catch(() => {})
     if (!current.value) active.value = visible.value[0]?.id || ''
+  }
+  function closeCleanEditor() {
+    if (saving.value || dirty.value || conflict.value) return false
+    if (editing.value) void exit()
+    return true
   }
   async function cancel() {
     if (
@@ -404,6 +409,7 @@ export function useItinerary() {
     selectDay,
     start,
     cancel,
+    closeCleanEditor,
     save,
     leave,
     add,

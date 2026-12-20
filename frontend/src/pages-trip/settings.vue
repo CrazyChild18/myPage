@@ -141,7 +141,7 @@ async function destroy() {
 </script>
 <template>
   <view>
-    <Topbar no-chat compact>
+    <Topbar compact>
       <button class="flat" @tap="back">
         <VoyageIcon name="arrow-left" />
         返回行程

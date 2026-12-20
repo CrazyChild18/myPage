@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Expense, Category } from '@/api/trips'
-import { money, clone, confirm, open, toast } from '@/utils/ui'
+import { money, clone, confirm, toast } from '@/utils/ui'
 import { type DetailProps, useWriter } from '@/stores/trip'
 import MoneyInput from './MoneyInput.vue'
 import Modal from './Modal.vue'
 import VoyageIcon from './VoyageIcon.vue'
 const write = useWriter()
 const props = defineProps<DetailProps>()
-const emit = defineEmits(['freeze'])
+const emit = defineEmits(['freeze', 'editItem'])
 const form = ref<Expense>(),
   category = ref<Category>(),
   filter = ref('*'),
@@ -59,7 +59,7 @@ watch([form, manager], () => emit('freeze', !!form.value || manager.value))
 function edit(item?: Expense) {
   if (!props.canEdit) return
   if (item?.item_id) {
-    open('workspace', props.trip.slug, '&item=' + item.item_id)
+    emit('editItem', item.item_id)
     return
   }
   const cats = props.trip.expenses.categories

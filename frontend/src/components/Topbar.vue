@@ -2,8 +2,8 @@
 import { useAuthStore } from '@/stores/auth'
 import VoyageIcon from './VoyageIcon.vue'
 import { home } from '@/utils/ui'
-defineProps<{ compact?: boolean; profile?: boolean; noChat?: boolean; editing?: boolean }>()
-defineEmits(['ask', 'leave'])
+defineProps<{ compact?: boolean; profile?: boolean; editing?: boolean }>()
+defineEmits(['leave'])
 const auth = useAuthStore()
 function goProfile() {
   uni.navigateTo({ url: '/pages/profile/index' })
@@ -29,19 +29,8 @@ function goProfile() {
         <button :class="profile ? 'on' : ''" @tap="goProfile">个人资料</button>
       </view>
       <view class="grow"><slot /></view>
-      <view class="row user">
-        <button v-if="!noChat" class="ask" :class="compact ? 'desktop' : ''" @tap="$emit('ask')">
-          <VoyageIcon name="sparkles" :size="17" />
-          问助手
-        </button>
-        <view class="vline desktop" />
-        <button
-          v-if="!editing"
-          class="profile"
-          :class="compact ? 'desktop' : ''"
-          aria-label="个人资料"
-          @tap="goProfile"
-        >
+      <view v-if="!editing" class="row user">
+        <button class="profile" :class="compact ? 'desktop' : ''" aria-label="个人资料" @tap="goProfile">
           <view class="avatar">{{ auth.displayName.slice(0, 1) }}</view>
           <view class="desktop"><VoyageIcon name="chevron-down" :size="15" /></view>
         </button>
@@ -107,19 +96,6 @@ function goProfile() {
   border-bottom: 3px solid var(--teal);
   padding-top: 2px;
 }
-.ask {
-  color: var(--teal);
-  height: 38px;
-  padding: 0 14px;
-  border-radius: 22px;
-  background: #f1f7f4;
-}
-.vline {
-  height: 21px;
-  width: 1px;
-  background: var(--line);
-  margin: 0 10px;
-}
 @media (max-width: 700px) {
   .nav-content {
     gap: 6px;
@@ -134,18 +110,12 @@ function goProfile() {
   .user {
     gap: 8px;
   }
-  .ask {
-    padding: 0 9px;
-    font-size: 13px;
-    height: 34px;
-  }
   .wide {
     padding: 0 12px;
   }
 }
 @media (min-width: 701px) and (max-width: 920px) {
-  .wide .wordmark,
-  .wide .vline {
+  .wide .wordmark {
     display: none !important;
   }
   .wide {
@@ -158,13 +128,8 @@ function goProfile() {
     font-size: 16px;
   }
   .brand,
-  .user,
-  .ask {
+  .user {
     gap: 5px;
-  }
-  .ask {
-    padding: 0 6px;
-    font-size: 12px;
   }
 }
 /* #ifdef MP-WEIXIN */
@@ -172,7 +137,7 @@ function goProfile() {
   padding-top: calc(var(--status-bar-height) + 39px);
 }
 /* #endif */
-@media (min-width: 1150px) and (max-width: 1299px) {
+@media (min-width: 921px) and (max-width: 1299px) {
   .wide .wordmark {
     display: none;
   }

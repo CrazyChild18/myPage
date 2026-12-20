@@ -865,4 +865,19 @@ function legTap(l: Leg) {
     gap: 3px;
   }
 }
+@media (max-width: 920px) {
+  .calendar-foot {
+    padding-right: 57px;
+  }
+}
+@media (max-width: 370px) {
+  .calendar-foot button {
+    font-size: 12px;
+    padding: 0 4px;
+    gap: 2px;
+  }
+  .calendar-foot .summary {
+    font-size: 11px;
+  }
+}
 </style>

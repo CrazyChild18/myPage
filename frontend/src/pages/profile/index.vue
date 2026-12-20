@@ -80,7 +80,7 @@ async function manage(disable = false) {
 </script>
 <template>
   <view>
-    <Topbar profile no-chat><button class="flat mobile" @tap="home">我的行程</button></Topbar>
+    <Topbar profile><button class="flat mobile" @tap="home">我的行程</button></Topbar>
     <view class="page-narrow flex-col">
       <view class="block form">
         <view class="spread">

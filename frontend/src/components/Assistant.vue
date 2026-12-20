@@ -7,8 +7,6 @@ import VoyageIcon from './VoyageIcon.vue'
 const props = defineProps<{
   trip?: TripDetail
   editing?: boolean
-  docked?: boolean
-  mobileDocked?: boolean
 }>()
 const emit = defineEmits(['refresh'])
 const visible = ref(false),
@@ -175,7 +173,7 @@ watch(visible, (v) =>
 )
 onUnmounted(() => document.removeEventListener('keydown', escapeChat))
 // #endif
-defineExpose({ show })
+
 watch(endpoint, () => {
   messages.value = []
   thread.value = ''
@@ -295,7 +293,7 @@ function visitNewTrip(slug: string) {
 }
 </script>
 <template>
-  <view v-if="!visible" class="chat-fab" :class="{ raised: editing, docked, mobileDocked }">
+  <view v-if="!visible" class="chat-fab" :class="{ inTrip: !!trip }">
     <button class="primary" aria-label="打开旅行助手" @tap="show">
       <VoyageIcon name="sparkles" :size="21" />
       <text class="desktop">旅行助手</text>
@@ -462,19 +460,9 @@ function visitNewTrip(slug: string) {
 <style scoped lang="scss">
 .chat-fab {
   position: fixed;
-  right: 30px;
-  bottom: 30px;
+  right: 22px;
+  bottom: 20px;
   z-index: 50;
-}
-@media (min-width: 921px) {
-  .chat-fab.docked {
-    display: none;
-  }
-}
-@media (max-width: 920px) {
-  .chat-fab.mobileDocked {
-    display: none;
-  }
 }
 .chat-fab button {
   border-radius: 28px;
@@ -576,9 +564,7 @@ function visitNewTrip(slug: string) {
     bottom: calc(18px + env(safe-area-inset-bottom));
     right: 16px;
   }
-  .chat-fab.raised {
-    bottom: 91px;
-  }
+
   .chat-fab button {
     width: 49px;
     padding: 0;
@@ -589,6 +575,20 @@ function visitNewTrip(slug: string) {
     width: 100%;
     border-radius: 22px 22px 0 0;
     overflow: hidden;
+  }
+}
+@media (max-width: 920px) {
+  .chat-fab.inTrip {
+    right: 16px;
+    bottom: calc(var(--trip-bottom) + 14px);
+  }
+  .chat-fab.inTrip button {
+    width: 46px;
+    height: 46px;
+    padding: 0;
+  }
+  .chat-fab.inTrip text {
+    display: none;
   }
 }
 </style>
