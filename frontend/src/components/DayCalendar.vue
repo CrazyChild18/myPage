@@ -146,12 +146,14 @@ watch(
 )
 watch(
   () => props.active,
-  (id) => nextTick(() => locate(id)),
+  (id) => {
+    if (id) nextTick(() => locate(id))
+  },
 )
 watch(
   () => rows.value.find((b) => b.item.id === props.active)?.start,
   () => {
-    if (!drag.value) nextTick(() => locate())
+    if (!drag.value && props.active) nextTick(() => locate())
   },
 )
 onUnmounted(() => {

@@ -16,14 +16,18 @@ export function camera(
   fractional = false,
 ) {
   const origin = points[0].lng
-  const xs = points.map((pt) => wrap(pt.lng - origin) / 360)
-  const ys = points.map(
-    (pt) => Math.asinh(Math.tan(Math.max(-85, Math.min(85, pt.lat)) * rad)) / (2 * Math.PI),
-  )
-  const west = Math.min(...xs),
-    east = Math.max(...xs),
-    north = Math.max(...ys),
-    south = Math.min(...ys)
+  let west = Infinity,
+    east = -Infinity,
+    north = -Infinity,
+    south = Infinity
+  for (const pt of points) {
+    const x = wrap(pt.lng - origin) / 360
+    const y = Math.asinh(Math.tan(Math.max(-85, Math.min(85, pt.lat)) * rad)) / (2 * Math.PI)
+    west = Math.min(west, x)
+    east = Math.max(east, x)
+    north = Math.max(north, y)
+    south = Math.min(south, y)
+  }
   const mobile = width <= 920
   const span = Math.min(
     Math.max(80, safe.width - 132) / (east - west),

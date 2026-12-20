@@ -5,7 +5,9 @@ import { labels, itemIcon } from '@/utils/ui'
 import { wgs84ToGcj02 } from '@/map/coordinates'
 import VoyageIcon from './VoyageIcon.vue'
 import {
-  fitPath,
+  cameraPath,
+  highlight,
+  type LegKey,
   displayedStops,
   makePoints,
   journeyView,
@@ -29,12 +31,17 @@ const props = defineProps<{
   active: string
   day: string
   connections: Route[]
+  leg?: LegKey
   compact?: boolean
   phone: boolean
 }>()
-const emit = defineEmits<{ (e: 'select' | 'focus-segment', id: string): void }>()
+const emit = defineEmits<{
+  (e: 'select' | 'focus-segment', id: string): void
+  (e: 'leg', leg: LegKey): void
+  (e: 'clear'): void
+}>()
 
-const scope = ref<Scope>('auto')
+const scope = ref<Scope>('all')
 const allPoints = computed(() => makePoints(props.items))
 const routes = computed(() => [
   ...props.connections,
@@ -43,8 +50,9 @@ const routes = computed(() => [
 const scene = computed(() =>
   journeyView(props.items, allPoints.value, routes.value, props.active, scope.value),
 )
-const points = computed(() => scene.value.points)
-const lines = computed(() => scene.value.lines)
+const display = computed(() => highlight(scene.value.points, scene.value.lines, props.active, props.leg))
+const points = computed(() => display.value.points)
+const lines = computed(() => display.value.lines)
 const ticket = computed(() => scene.value.ticket)
 const thumbnail = computed(() =>
   projectRoute(
@@ -58,6 +66,8 @@ const journeyColor = computed(() => colorFor(ticket.value?.details.mode))
 const showScope = computed(
   () =>
     ticket.value &&
+    ticket.value.id === props.active &&
+    !props.leg &&
     scene.value.stops.length &&
     (scene.value.split || allPoints.value.length > scene.value.stops.length),
 )
@@ -80,14 +90,15 @@ function pickScope() {
   })
 }
 function changeScope(next: Scope) {
+  if (next === 'all') return emit('clear')
   if (next === 'segment' && ticket.value && props.active !== ticket.value.id)
     emit('focus-segment', ticket.value.id)
   scope.value = next
 }
 watch(
-  [() => props.active, () => props.day],
+  [() => props.active, () => props.day, () => props.leg?.to],
   () => {
-    scope.value = 'auto'
+    scope.value = 'all'
   },
   { flush: 'sync' },
 )
@@ -107,14 +118,14 @@ const native = computed(() =>
         display: 'ALWAYS',
         padding: 5,
         borderRadius: 6,
-        color: p.id === props.active || p.role ? '#ffffff' : '#164938',
-        bgColor: p.id === props.active || p.role ? pointColor(p, props.active) : '#ffffff',
+        color: p.emphasis || p.role ? '#ffffff' : '#164938',
+        bgColor: p.emphasis || p.role ? pointColor(p, props.active) : '#ffffff',
       },
     }
   }),
 )
 const nativeBounds = computed(() =>
-  fitPath(points.value, lines.value).map((p) => {
+  cameraPath(points.value, lines.value).map((p) => {
     const [latitude, longitude] = wgs84ToGcj02(p.lat, p.lng)
     return { latitude, longitude }
   }),
@@ -157,6 +168,15 @@ const showNative = ref(false)
 function choose(id: string) {
   emit('select', id)
 }
+function pickRoute(route?: Route) {
+  if (route?.id) choose(route.id)
+  else if (route?.from && route.to) emit('leg', { from: route.from, to: route.to })
+  else if (props.active) emit('clear')
+}
+function overview() {
+  scope.value = 'all'
+  nextTick(locate)
+}
 const diagramKey = ref(0)
 // #ifdef MP-WEIXIN
 const owner = getCurrentInstance()?.proxy
@@ -173,7 +193,7 @@ function locate() {
   if (state.value && !illustrated.value) diagramKey.value++
   else reset()
 }
-defineExpose({ pickScope, showScope })
+defineExpose({ pickScope, showScope, overview })
 const illustrated = ref(false)
 let zoom = (step: number) => {}
 let reset = () => {}
@@ -195,7 +215,7 @@ async function failed() {
   try {
     const { sketch } = await import('@/map/sketch')
     if (id !== epoch || !mounted.value) return
-    drawing = sketch(document.getElementById(mapId)!, choose)
+    drawing = sketch(document.getElementById(mapId)!, choose, pickRoute)
     reset()
     illustrated.value = true
   } catch {
@@ -222,7 +242,14 @@ async function setup() {
     const cfg = await tripsApi.maps()
     if (id !== epoch) return
     const div = document.getElementById(mapId)!
-    const result = await mountMap(div, provider.value, cfg.public_keys, points.value[0], choose)
+    const result = await mountMap(
+      div,
+      provider.value,
+      cfg.public_keys,
+      points.value[0],
+      choose,
+      pickRoute,
+    )
     if (id !== epoch) {
       result.destroy()
       return
@@ -266,21 +293,25 @@ onMounted(() => {
 watch(provider, retry)
 watch(
   [points, lines, () => props.day, () => props.active, () => scene.value.selected],
-  ([p, , d, id, view], [old, , before, last, previous]) => {
+  ([p, paths, d, id, view], [old, oldPaths, before, last, previous]) => {
     const fit =
       d !== before ||
+      id !== last ||
+      paths.length !== oldPaths.length ||
+      paths.some(
+        (l, i) =>
+          l.emphasis !== oldPaths[i].emphasis ||
+          l.from !== oldPaths[i].from ||
+          l.to !== oldPaths[i].to ||
+          l.approx !== oldPaths[i].approx,
+      ) ||
       view !== previous ||
-      (id !== last && view === 'segment') ||
       !old.length ||
       p.length !== old.length ||
       p.some((v, i) => v.id !== old[i].id || v.lat !== old[i].lat || v.lng !== old[i].lng)
     if (drawing) drawing.update(p, props.active, fit, lines.value)
     else if (!adapter && !loading && p.length && !old.length) setup()
-    else {
-      adapter?.draw(p, lines.value, props.active, fit)
-      const pt = p.find((p) => p.id === id)
-      if (pt && id !== last && !fit) adapter?.focus(pt)
-    }
+    else adapter?.draw(p, lines.value, props.active, fit)
   },
   { flush: 'post' },
 )
@@ -329,6 +360,7 @@ watch(
       :polyline="nativeLines"
       @markertap="tapNative"
       @callouttap="tapNative"
+      @tap="pickRoute()"
     />
     <!-- #endif -->
     <view v-if="!points.length" class="no-place empty">
@@ -351,6 +383,7 @@ watch(
               v-for="(line, n) in diagram.pieces"
               :key="'line' + n"
               class="piece"
+              @tap.stop="pickRoute(line.route)"
               :style="{
                 left: line.x + 'px',
                 top: line.y + 'px',
@@ -364,7 +397,7 @@ watch(
               v-for="(pt, i) in diagram.pins"
               :key="i"
               class="pin click"
-              :class="{ current: active === pt.id }"
+              :class="{ current: pt.emphasis === 'focus' }"
               :style="{ left: pt.x + 'px', top: pt.y + 'px' }"
               @tap="choose(pt.id)"
             >
@@ -383,6 +416,16 @@ watch(
         N
       </view>
     </view>
+    <button
+      v-if="day && day !== 'later' && items.length"
+      class="overview-control"
+      :class="{ showing: !active }"
+      :aria-label="active ? '取消选择，查看当天全程' : '当天全程'"
+      @tap.stop="emit('clear')"
+    >
+      <VoyageIcon :name="active ? 'x' : 'map'" :size="16" />
+      当天全程
+    </button>
     <view v-if="!phone && showScope && ticket" class="journey" :style="{ color: journeyColor }">
       <button
         class="segment"
@@ -434,6 +477,7 @@ watch(
         抵达后
       </button>
       <button
+        v-if="!day || day === 'later'"
         :class="{ chosen: scene.selected === 'all' }"
         aria-label="查看全程"
         @tap="changeScope('all')"
@@ -477,7 +521,7 @@ watch(
 .journey {
   z-index: 5;
   position: absolute;
-  top: 16px;
+  top: 66px;
   left: calc(var(--west, 0px) + 14px);
   display: flex;
   align-items: center;
@@ -488,6 +532,32 @@ watch(
   border-radius: 22px;
   backdrop-filter: blur(14px);
   box-shadow: 0 3px 16px #143c311c;
+}
+.overview-control {
+  position: absolute;
+  z-index: 5;
+  left: calc(var(--west, 0px) + 14px);
+  top: 12px;
+  height: 42px;
+  padding: 0 14px;
+  gap: 6px;
+  border-radius: 22px;
+  color: #115b4c;
+  background: white;
+  box-shadow: 0 2px 12px #173e3421;
+  font-size: 14px;
+  font-weight: 600;
+}
+.overview-control.showing {
+  background: #155e50;
+  color: white;
+}
+@media (max-width: 920px) {
+  .overview-control {
+    left: 12px;
+    top: 9px;
+    height: 44px;
+  }
 }
 .journey button {
   height: 39px;
@@ -541,7 +611,8 @@ watch(
   transform: translate(-50%, -50%);
 }
 @media (min-width: 921px) {
-  .map-canvas .map-tag.withScope {
+  .map-canvas .map-tag.withScope,
+  .overview-control ~ .map-tag {
     top: auto;
     bottom: 9px;
     padding: 4px 8px;

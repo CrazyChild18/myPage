@@ -46,7 +46,23 @@ watch(
     loading.value = false
   },
 )
-async function lookup(i: number) {
+// A day may span several cities. Don't bias a ticket destination towards the origin.
+const localCity = computed(() => {
+  if (props.item.type === 'transport' || props.trip.map_provider === 'google') return ''
+  const cities = new Set(
+    props.items
+      .filter(
+        (x) =>
+          x.type !== 'transport' &&
+          x.status !== 'cancelled' &&
+          x.date <= props.item.date &&
+          x.end_date >= props.item.date,
+      )
+      .flatMap((x) => x.stops.map((s) => s.city?.trim()).filter(Boolean)),
+  )
+  return cities.size === 1 ? [...cities][0] || '' : ''
+})
+async function lookup(i: number, nationwide = false) {
   const q = props.item.stops[i].name || (props.item.type === 'transport' ? '' : props.item.title)
   search.value = i
   error.value = ''
@@ -59,7 +75,11 @@ async function lookup(i: number) {
   loading.value = true
   try {
     const r = await api<any[]>(
-      '/geocode/search?provider=' + props.trip.map_provider + '&q=' + encodeURIComponent(q),
+      '/geocode/search?provider=' +
+        props.trip.map_provider +
+        '&q=' +
+        encodeURIComponent(q) +
+        (!nationwide && localCity.value ? '&city=' + encodeURIComponent(localCity.value) : ''),
     )
     if (id !== generation) return
     results.value = r.map((s) => ({ ...s, address: s.display_name }))
@@ -340,8 +360,11 @@ function schedule() {
         <text v-if="loading || error" class="small">{{ loading ? '查询中…' : error }}</text>
         <view class="result click" v-for="(r, n) in results" :key="n" @tap="setStop(entry.index, r)">
           <view class="bold">{{ r.name }}</view>
-          <view class="small">{{ r.address }}</view>
+          <view class="small">{{ r.city ? r.city + ' · ' : '' }}{{ r.address }}</view>
         </view>
+        <button v-if="localCity && !loading" class="flat mini" @tap="lookup(entry.index, true)">
+          不限城市搜索
+        </button>
       </view>
       <input class="field address" v-model="entry.stop.address" placeholder="详细地址（选填）" />
       <view v-if="item.type === 'transport'" class="cols address">

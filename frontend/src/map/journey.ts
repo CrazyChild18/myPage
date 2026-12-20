@@ -3,6 +3,7 @@ import type { Item, Provider, Stop } from '@/api/trips'
 export type Coord = [number, number]
 export type Scope = 'auto' | 'all' | 'segment' | 'departure' | 'arrival'
 export interface Point {
+  emphasis?: 'focus' | 'muted'
   id: string
   title: string
   lat: number
@@ -13,6 +14,7 @@ export interface Point {
   time?: string
 }
 export interface Route {
+  emphasis?: 'focus' | 'muted'
   path: Coord[]
   approx: boolean
   id?: string
@@ -38,18 +40,81 @@ export function colorFor(mode?: string) {
   )
 }
 export function paint(line: Route, active: string) {
-  const selected = line.id === active
+  const selected = line.emphasis === 'focus' || (!line.emphasis && line.id === active)
+  const muted = line.emphasis === 'muted'
   return {
-    color: line.id ? colorFor(line.mode) : '#528779',
-    width: selected ? 5 : line.id ? 4 : 2.5,
-    opacity: selected ? 1 : line.id ? 0.84 : 0.7,
+    color: muted ? '#899596' : line.id ? colorFor(line.mode) : selected ? '#007660' : '#287967',
+    width: selected ? 5 : muted ? 2.5 : line.id ? 4 : 3.5,
+    opacity: selected ? 1 : muted ? 0.55 : 0.85,
     dash: line.approx ? (line.mode === 'flight' ? [10, 6] : line.id ? [6, 5] : [3, 5]) : undefined,
   }
 }
 export const pointLabel = (p: Point) => p.role || String(p.number)
 export const stationLabel = (p: Point) => [p.title, p.time].filter(Boolean).join(' · ')
 export const pointColor = (p: Point, active: string) =>
-  p.role ? colorFor(p.mode) : p.id === active ? '#bc532e' : '#166450'
+  p.emphasis === 'muted'
+    ? '#859292'
+    : p.id === active
+      ? '#bc532e'
+      : p.role
+        ? colorFor(p.mode)
+        : '#166450'
+
+export type LegKey = { from: string; to: string }
+
+// An item owns its trip to the next stop. At the last stop show the arrival.
+// A ticket owns its own journey unless an adjoining connection was clicked.
+export function highlight(points: Point[], lines: Route[], active: string, leg?: LegKey) {
+  if (!active || !points.some((p) => p.id === active)) return { points, lines }
+  const ticket = !leg && lines.some((r) => r.id === active)
+  const link = leg
+    ? lines.find((r) => r.from === leg.from && r.to === leg.to)
+    : lines.find((r) => r.from === active) || lines.find((r) => r.to === active)
+  const lit = (p: Point) => {
+    if (ticket || !link) return p.id === active
+    if (p.id === link.from) return !p.role || p.role === '到'
+    if (p.id === link.to) return !p.role || p.role === '出'
+    return false
+  }
+  const chosen = (r: Route) => (ticket ? r.id === active : r === link)
+  const style = (on: boolean) => (on ? ('focus' as const) : ('muted' as const))
+  return {
+    points: points.map((p) => ({ ...p, emphasis: style(lit(p)) })),
+    lines: lines
+      .map((r) => ({ ...r, emphasis: style(chosen(r)) }))
+      .sort((a, b) => Number(a.emphasis === 'focus') - Number(b.emphasis === 'focus')),
+  }
+}
+
+// Pixel distances keep the tap target independent of geographic zoom.
+export function hitRoute(
+  lines: Route[],
+  project: (c: Coord) => Coord,
+  x: number,
+  y: number,
+  radius = 10,
+) {
+  let best = radius ** 2
+  let hit: Route | undefined
+  for (const line of lines) {
+    if (line.path.length < 2) continue
+    let [a, b] = project(line.path[0])
+    for (let i = 1; i < line.path.length; i++) {
+      const [u, v] = project(line.path[i])
+      const dx = u - a,
+        dy = v - b
+      const t = Math.min(1, Math.max(0, ((x - a) * dx + (y - b) * dy) / (dx * dx + dy * dy || 1)))
+      const d = (x - a - t * dx) ** 2 + (y - b - t * dy) ** 2
+      if (d <= best) {
+        hit = line
+        best = d
+      }
+      a = u
+      b = v
+    }
+  }
+  return hit
+}
 const valid = (s?: Stop): s is Stop & { lat: number; lng: number } =>
   !!s && s.lat != null && s.lng != null && !!(s.lat || s.lng)
 const rad = Math.PI / 180
@@ -200,7 +265,27 @@ export function journeyView(items: Item[], all: Point[], routes: Route[], active
 }
 
 export function fitPath(points: Point[], lines: Route[]) {
-  return [...points, ...lines.flatMap((l) => (l.id ? l.path.map(([lat, lng]) => ({ lat, lng })) : []))]
+  return [...points, ...lines.flatMap((l) => l.path.map(([lat, lng]) => ({ lat, lng })))]
+}
+
+// Retain the whole drawing, but don't let a distant flight collapse a selected
+// local transfer into a single dot. Normal city trips keep the same framing.
+export function cameraPath(points: Point[], lines: Route[]) {
+  const all = fitPath(points, lines)
+  const selected = lines.filter((l) => l.emphasis === 'focus')
+  if (!selected.length) return all
+  const local = fitPath(
+    points.filter((p) => p.emphasis === 'focus'),
+    selected,
+  )
+  const span = (path: typeof all) => {
+    let largest = 0
+    for (const p of path) {
+      largest = Math.max(largest, Math.abs(p.lat - path[0].lat), Math.abs(wrap(p.lng - path[0].lng)))
+    }
+    return largest
+  }
+  return span(all) > Math.max(0.002, span(local)) * 3 ? local : all
 }
 
 // Coordinates for an offline route thumbnail and the native fallback. Unwrap
@@ -236,7 +321,8 @@ export function projectRoute(points: Point[], lines: Route[], w: number, h: numb
         ...a,
         width: Math.hypot(b.x - a.x, b.y - a.y),
         angle: Math.atan2(b.y - a.y, b.x - a.x) / rad,
-        color: colorFor(l.mode),
+        color: paint(l, '').color,
+        route: l,
         approx: l.approx,
       }
     })

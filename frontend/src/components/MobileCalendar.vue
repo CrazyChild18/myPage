@@ -68,11 +68,11 @@ const summary = computed(() => {
 })
 const left = ref(0),
   top = ref(0)
-let pendingLocate = false
-function locate() {
-  pendingLocate = !props.shown
-  if (pendingLocate) return
-  const row = selected.value
+let pendingLocate: string | undefined
+function locate(id = props.active) {
+  pendingLocate = props.shown ? undefined : id
+  if (!props.shown) return
+  const row = rows.value.find((r) => r.item.id === id) || rows.value[0]
   const x = row ? row.left + Math.min(row.width / 2, props.width * 0.37) : scale * 9
   const wanted = clamp(pad + x - props.width / 2, 0, trackWidth - props.width)
   left.value = wanted === left.value ? wanted + 0.01 : wanted
@@ -82,7 +82,7 @@ function locate() {
 watch(
   () => props.shown,
   (shown) => {
-    if (shown && pendingLocate) locate()
+    if (shown && pendingLocate !== undefined) locate(pendingLocate)
   },
   { flush: 'post' },
 )
@@ -96,7 +96,10 @@ watch(
     () => selected.value?.left,
     () => selected.value?.lane,
   ],
-  locate,
+  ([day, width], previous) => {
+    if (!props.active && previous?.[0] === day && previous[1] === width) return
+    locate()
+  },
   { immediate: true, flush: 'post' },
 )
 let ignoreUntil = 0
@@ -246,6 +249,7 @@ onUnmounted(() => cleanup())
       <text v-if="count > visibleRows" class="sub">↕ {{ count }} 行</text>
       <VoyageIcon name="chevron-up" :size="16" />
     </button>
+    <view v-else-if="items.length" class="empty-day">当天全程 · {{ items.length }} 项安排</view>
     <view v-else class="empty-day">
       {{ canEdit ? '今天还没有安排，点时间格添加' : '今天还没有安排' }}
     </view>

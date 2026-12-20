@@ -129,7 +129,8 @@ export function useItinerary(freeze: () => boolean = () => false) {
   }
   function selectDay(v: string) {
     date.value = v
-    active.value = visible.value[0]?.id || ''
+    active.value = ''
+    tab.value = 'timeline'
   }
   function start() {
     if (!trip.value || !canEdit.value || saving.value) return
@@ -139,7 +140,6 @@ export function useItinerary(freeze: () => boolean = () => false) {
     draft.value = clone(snapshot.value)
     editing.value = true
     opId = uid()
-    if (!current.value) active.value = visible.value[0]?.id || ''
   }
   onLoad((opt) => {
     opening = String(opt?.item || '')
@@ -148,7 +148,7 @@ export function useItinerary(freeze: () => boolean = () => false) {
     if (!t) return
     if (!asked || (date.value && !days.value.includes(date.value) && date.value !== 'later'))
       selectDay(t.start_date)
-    if (!current.value) active.value = visible.value[0]?.id || ''
+    if (!current.value) active.value = ''
     if (asked) return
     asked = true
     if (!canEdit.value) return
@@ -233,7 +233,7 @@ export function useItinerary(freeze: () => boolean = () => false) {
     snapshot.value = []
     await persisted
     await cache(key.value, null).catch(() => {})
-    if (!current.value) active.value = visible.value[0]?.id || ''
+    if (!current.value) active.value = ''
   }
   function closeCleanEditor() {
     if (saving.value || dirty.value || conflict.value) return false
@@ -379,7 +379,7 @@ export function useItinerary(freeze: () => boolean = () => false) {
       if (child.parent_item_id === active.value) child.parent_item_id = null
     }
     draft.value = draft.value.filter((i) => i.id !== active.value)
-    active.value = visible.value[0]?.id || ''
+    active.value = ''
     tab.value = 'timeline'
   }
   function move(id: string, to: number) {

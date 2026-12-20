@@ -9,6 +9,10 @@ import {
   projectRoute,
   airPath,
   pointLabel,
+  highlight,
+  hitRoute,
+  fitPath,
+  cameraPath,
 } from '../src/map/journey.ts'
 
 const a = { name: '朝阳', lat: 39.94, lng: 116.5 },
@@ -37,6 +41,82 @@ const leg = {
 }
 const routes = [leg, ...segmentLines(train, 'amap')]
 const scene = (active, scope = 'auto') => journeyView(list, points, routes, active, scope)
+
+test('day overview retains every stop and includes transfer bends in the visible bounds', () => {
+  const curved = { ...leg, path: [leg.path[0], [41, 119], leg.path[1]] }
+  const overview = highlight(points, [curved, ...routes], '')
+  assert.equal(overview.points, points)
+  assert.ok(overview.lines.every((l) => !l.emphasis))
+  assert.ok(fitPath(points, [curved]).some((p) => p.lat === 41 && p.lng === 119))
+})
+test('selecting a stop highlights its next link, the last stop uses the incoming link', () => {
+  const ps = ['one', 'two', 'three'].map((id) => ({ id }))
+  const edges = [
+    { from: 'one', to: 'two' },
+    { from: 'two', to: 'three' },
+  ]
+  for (const selected of ['two', 'three']) {
+    const view = highlight(ps, edges, selected)
+    assert.deepEqual(
+      view.points.map((p) => p.emphasis),
+      ['muted', 'focus', 'focus'],
+    )
+    assert.equal(paint(view.lines[0], selected).color, '#899596')
+    assert.ok(paint(view.lines[1], selected).width > paint(view.lines[0], selected).width)
+  }
+  assert.equal(highlight(ps, edges, 'unknown').lines, edges)
+  assert.deepEqual(
+    highlight(ps, [], 'two').points.map((p) => p.emphasis),
+    ['muted', 'focus', 'muted'],
+  )
+})
+test('ticket and its connection can be selected separately without hiding other lines', () => {
+  const whole = highlight(points, routes, 'rail')
+  assert.deepEqual(
+    whole.lines.map((l) => l.emphasis),
+    ['muted', 'focus', 'focus'],
+  )
+  const arrival = highlight(points, routes, 'rail', leg)
+  assert.deepEqual(
+    arrival.points.map((p) => p.emphasis),
+    ['muted', 'focus', 'focus'],
+  )
+  assert.equal(arrival.lines.at(-1).from, 'rail')
+  assert.equal(arrival.lines.length, routes.length)
+  assert.ok(cameraPath(arrival.points, arrival.lines).every((p) => p.lng > 121))
+  assert.ok(cameraPath(points, routes).some((p) => p.lng < 117))
+})
+test('route tap uses nearest visible edge, handles duplicate vertices, empty space clears', () => {
+  const a = {
+      path: [
+        [0, 0],
+        [0, 0],
+        [60, 0],
+      ],
+    },
+    b = {
+      path: [
+        [0, 10],
+        [60, 10],
+      ],
+    }
+  assert.equal(
+    hitRoute([a, b], (c) => c, 38, 2),
+    a,
+  )
+  assert.equal(
+    hitRoute([a, b], (c) => c, 38, 8),
+    b,
+  )
+  assert.equal(
+    hitRoute([a, b], (c) => c, 80, 0),
+    undefined,
+  )
+  assert.equal(
+    hitRoute([a, b], (c) => c, 0, 0),
+    a,
+  )
+})
 
 test('ticket endpoints retain roles, schedule, and day numbering across views', () => {
   assert.deepEqual(points.map(pointLabel), ['出', '到', '2'])

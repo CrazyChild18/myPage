@@ -5,7 +5,16 @@ import type { Topology, GeometryCollection } from 'topojson-specification'
 import landData from 'world-atlas/land-50m.json'
 import { viewport } from './viewport'
 import { transformMap } from './gesture'
-import { paint, pointLabel, pointColor, stationLabel, fitPath, type Point, type Route } from './journey'
+import {
+  paint,
+  pointLabel,
+  pointColor,
+  stationLabel,
+  cameraPath,
+  hitRoute,
+  type Point,
+  type Route,
+} from './journey'
 const world = landData as unknown as Topology<{ land: GeometryCollection }>
 const land = feature(world, world.objects.land)
 type Coord = [number, number]
@@ -13,7 +22,7 @@ type Located = Point & { x: number; y: number }
 const toCoord = (p: Pick<Point, 'lng' | 'lat'>): Coord => [p.lng, Math.min(85, Math.max(-85, p.lat))]
 const radians = Math.PI / 180
 
-export function sketch(holder: HTMLElement, select: (id: string) => void) {
+export function sketch(holder: HTMLElement, select: (id: string) => void, pick: (line?: Route) => void) {
   const canvas = document.createElement('canvas')
   const context = canvas.getContext('2d')
   if (!context) throw new Error('无可用画布')
@@ -39,13 +48,17 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     const sum = (fn: (val: number) => number) => points.reduce((n, p) => n + fn(p.lng * radians), 0)
     const angle = Math.atan2(sum(Math.sin), sum(Math.cos)) / radians
     projection.rotate([-angle, 0]).scale(1).translate([0, 0])
-    const pixels = fitPath(points, lines).map((p) => projection(toCoord(p))!)
-    const xs = pixels.map((p) => p[0]),
-      ys = pixels.map((p) => p[1])
-    const left = Math.min(...xs),
-      right = Math.max(...xs),
-      top = Math.min(...ys),
-      bottom = Math.max(...ys)
+    let left = Infinity,
+      right = -Infinity,
+      top = Infinity,
+      bottom = -Infinity
+    for (const point of cameraPath(points, lines)) {
+      const [px, py] = projection(toCoord(point))!
+      left = Math.min(left, px)
+      right = Math.max(right, px)
+      top = Math.min(top, py)
+      bottom = Math.max(bottom, py)
+    }
     const safe = viewport(holder)
     scale = Math.min(
       Math.max(100, safe.width - 136) / (right - left || 0.0001),
@@ -120,11 +133,13 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     }
     const safe = viewport(holder)
     c.setLineDash([])
-    const sorted = [...located].sort((a, b) => Number(a.id === active) - Number(b.id === active))
+    const order = (pt: Point) =>
+      Number(pt.emphasis === 'focus') + Number(pt.id === active && pt.emphasis === 'focus')
+    const sorted = [...located].sort((a, b) => order(a) - order(b))
     c.textAlign = 'center'
     c.textBaseline = 'middle'
     for (const pt of sorted) {
-      const chosen = active === pt.id
+      const chosen = pt.emphasis === 'focus'
       if (pt.x < -16 || pt.y < -16 || pt.x > width + 16 || pt.y > height + 16) continue
       c.beginPath()
       c.arc(pt.x, pt.y, chosen ? 18 : 14, 0, Math.PI * 2)
@@ -144,7 +159,7 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     const labels: { left: number; top: number; width: number }[] = []
     for (const pt of sorted.reverse()) {
       if (pt.x < 0 || pt.y < 0 || pt.x > width || pt.y > height) continue
-      if (width <= 920 && height < 270 && pt.id !== active) continue
+      if (pt.emphasis === 'muted' || (width <= 920 && height < 270 && pt.emphasis !== 'focus')) continue
       c.font = '600 12px system-ui,sans-serif'
       const text = stationLabel({
         ...pt,
@@ -199,11 +214,11 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
   let tap: { x: number; y: number } | undefined
   // Defer selection until the browser click. Moving the sheet on pointerup
   // would let the following touch-generated click hit a newly exposed button.
-  let pendingSelection: string | undefined
+  let pendingSelection: (() => void) | undefined
   canvas.onclick = () => {
-    const id = pendingSelection
+    const action = pendingSelection
     pendingSelection = undefined
-    if (id) select(id)
+    action?.()
   }
   const local = (e: PointerEvent) => {
     const box = canvas.getBoundingClientRect()
@@ -248,24 +263,16 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     const close = located.filter((p) => d(p) < 22).sort((a, b) => d(a) - d(b))
     if (close.length) {
       const id = close[0].id
-      pendingSelection = id === active ? close.find((p) => p.id !== id)?.id || id : id
+      const target = id === active ? close.find((p) => p.id !== id)?.id || id : id
+      pendingSelection = () => select(target)
+    } else {
+      const hit = hitRoute(lines, ([lat, lng]) => projection([lng, lat])!, end.x, end.y, 12)
+      pendingSelection = () => pick(hit)
     }
   }
   return {
     update(next: Point[], id: string, fit: boolean, routes: Route[]) {
       lines = routes
-      const selected = id !== active && located.find((p) => p.id === id)
-      if (selected && !fit) {
-        const safe = viewport(holder)
-        if (
-          Math.abs(selected.x - safe.center) > safe.width / 2 - 40 ||
-          selected.y < 70 ||
-          selected.y > height - 130
-        ) {
-          x += safe.center - selected.x
-          y += height / 2 - (width <= 920 ? 0 : 32) - selected.y
-        }
-      }
       active = id
       points = next
       if (fit) layout()

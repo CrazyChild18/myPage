@@ -4,7 +4,7 @@ import DayMenu from '@/components/DayMenu.vue'
 import MobileCalendar from '@/components/MobileCalendar.vue'
 import DayCalendar from '@/components/DayCalendar.vue'
 import { clock, minute, insideSlot, modeNames, modeIcons, modes, type Leg } from '@/stores/calendar'
-import { displayedStops } from '@/map/journey'
+import { displayedStops, type LegKey } from '@/map/journey'
 import { useLegs } from '@/stores/legs'
 import { writerKey } from '@/stores/trip'
 import { useFileUpload } from '@/utils/files'
@@ -79,6 +79,36 @@ const { legs, lines, refreshLegs } = useLegs(
   computed(() => (section.value === 'plan' ? date.value : '')),
 )
 const onward = computed(() => legs.value.find((l) => l.from === active.value))
+const overviewStops = computed(() => {
+  const links = new Map(legs.value.filter((l) => l.duration !== 0).map((l) => [l.from, l]))
+  return visible.value.map((item) => ({ item, leg: links.get(item.id) }))
+})
+const selectedLink = ref<LegKey>()
+const viewedLeg = computed(() => {
+  const link = selectedLink.value
+  const leg = onward.value
+  return link && leg && link.from === leg.from && link.to === leg.to ? leg : undefined
+})
+watch(
+  [active, date],
+  () => {
+    selectedLink.value = undefined
+  },
+  { flush: 'sync' },
+)
+function overview() {
+  selectedLink.value = undefined
+  choose('')
+  tab.value = 'timeline'
+  mapCanvas.value?.overview()
+}
+function pickLeg(link: LegKey) {
+  if (!legs.value.some((l) => l.from === link.from && l.to === link.to)) return
+  if (viewedLeg.value?.from === link.from && viewedLeg.value.to === link.to) return overview()
+  rightClosed.value = false
+  choose(link.from, true)
+  selectedLink.value = { from: link.from, to: link.to }
+}
 const selectedIndex = computed(() => visible.value.findIndex((i) => i.id === active.value) + 1)
 const nextStop = computed(() => visible.value.find((i) => i.id === onward.value?.to))
 function changeLeg(l: Leg) {
@@ -114,10 +144,13 @@ function adjust(id: string, time: string, end: string) {
   reschedule()
 }
 function pickItem(id: string) {
+  if (active.value === id && !viewedLeg.value && !editing.value) return overview()
+  selectedLink.value = undefined
   rightClosed.value = false
   choose(id, true)
 }
 function focusSegment(id: string) {
+  selectedLink.value = undefined
   rightClosed.value = false
   choose(id)
 }
@@ -190,7 +223,7 @@ function expand() {
   if (current.value) tab.value = 'detail'
 }
 function toggleSheet() {
-  if (tab.value === 'detail') tab.value = 'timeline'
+  if (tab.value === 'detail') overview()
   else expand()
 }
 let origin = 0,
@@ -202,7 +235,7 @@ function releaseSheet(e: any) {
   const distance = e.changedTouches[0]?.clientY - origin
   if (Math.abs(distance) < 16) return
   movedAt = Date.now()
-  if (distance > 0) tab.value = 'timeline'
+  if (distance > 0) overview()
   else expand()
 }
 function tapSheet() {
@@ -364,6 +397,7 @@ const timeText = (s: string) => s || '待定'
 function editSelected() {
   if (section.value !== 'plan') switchSection('plan')
   rightClosed.value = false
+  selectedLink.value = undefined
   start()
   tab.value = current.value ? 'detail' : 'timeline'
 }
@@ -567,7 +601,7 @@ function dropItem(i: number) {
             :inside="children.length"
             @pick="pickItem"
             @expand="expand"
-            @leg="changeLeg"
+            @leg="pickLeg"
             @add="createAt"
           />
           <DayCalendar
@@ -583,7 +617,7 @@ function dropItem(i: number) {
             :legs="legs"
             @pick="pickItem"
             @adjust="adjust"
-            @leg="changeLeg"
+            @leg="pickLeg"
             @add="createAt"
           />
           <template v-else>
@@ -624,8 +658,8 @@ function dropItem(i: number) {
                   @drop.prevent="dropItem(i)"
                   role="button"
                   tabindex="0"
-                  @keydown.enter="choose(item.id, true)"
-                  @tap="choose(item.id, true)"
+                  @keydown.enter="pickItem(item.id)"
+                  @tap="pickItem(item.id)"
                 >
                   <view class="time">
                     {{ date && date !== 'later' && item.date < date ? '跨日' : timeText(item.time) }}
@@ -669,7 +703,10 @@ function dropItem(i: number) {
             :active="active"
             :day="date"
             :connections="lines"
+            :leg="viewedLeg"
             @select="pickItem"
+            @leg="pickLeg"
+            @clear="overview"
             @focus-segment="focusSegment"
           />
         </view>
@@ -679,7 +716,31 @@ function dropItem(i: number) {
               <view v-if="conflict" class="error">
                 其他设备已更新，请保留需要的内容后取消草稿并刷新。
               </view>
-              <template v-if="editing">
+              <view v-if="viewedLeg && current && nextStop" class="flex-col fact link-detail">
+                <view class="spread">
+                  <text class="subhead">路线详情</text>
+                  <button class="flat mini" @tap="overview">返回全程</button>
+                </view>
+                <button class="route-end" @tap="pickItem(current.id)">
+                  <text>起</text>
+                  <view class="grow break">{{ current.title }}</view>
+                  <VoyageIcon name="chevron-right" :size="15" />
+                </button>
+                <button class="route-end leg-mode" @tap="changeLeg(viewedLeg)">
+                  <VoyageIcon :name="modeIcons[viewedLeg.mode]" :size="18" />
+                  <view class="grow">
+                    <view>{{ viewedLeg.description }}</view>
+                    <view v-if="canEdit" class="small">更改交通方式</view>
+                  </view>
+                  <VoyageIcon v-if="canEdit" name="chevron-down" :size="15" />
+                </button>
+                <button class="route-end" @tap="pickItem(nextStop.id)">
+                  <text>终</text>
+                  <view class="grow break">{{ nextStop.title }}</view>
+                  <VoyageIcon name="chevron-right" :size="15" />
+                </button>
+              </view>
+              <template v-else-if="editing">
                 <Editor
                   :timed="calendarDay"
                   :items="items"
@@ -700,7 +761,9 @@ function dropItem(i: number) {
               </template>
               <template v-else>
                 <view v-if="!phone" class="spread">
-                  <text class="subhead">安排详情</text>
+                  <text class="subhead">
+                    {{ current ? '安排详情' : calendarDay ? '当天全程' : '行程概览' }}
+                  </text>
                   <text class="small">
                     {{ title
                     }}{{ calendarDay && current ? ' · ' + selectedIndex + '/' + visible.length : '' }}
@@ -835,9 +898,30 @@ function dropItem(i: number) {
                     {{ attachments.length }} 份附件
                   </button>
                 </view>
+                <view v-else-if="calendarDay && visible.length" class="day-overview">
+                  <view class="small">
+                    {{ visible.length }} 项安排
+                    <text v-if="travelMinutes">· 接驳约 {{ travelMinutes }} 分钟</text>
+                  </view>
+                  <view v-for="(row, i) in overviewStops" :key="row.item.id">
+                    <button class="route-end" @tap="pickItem(row.item.id)">
+                      <text>{{ i + 1 }}</text>
+                      <view class="grow break">{{ row.item.title || '未命名安排' }}</view>
+                      <VoyageIcon name="chevron-right" :size="14" />
+                    </button>
+                    <button v-if="row.leg" class="overview-leg" @tap="pickLeg(row.leg)">
+                      <VoyageIcon :name="modeIcons[row.leg.mode]" :size="14" />
+                      {{ row.leg.description }}
+                    </button>
+                  </view>
+                </view>
                 <view v-else class="empty">在时间轴或地图上选择安排</view>
               </template>
-              <view v-if="onward && nextStop" class="next-stop line" :class="onward.status">
+              <view
+                v-if="!viewedLeg && onward && nextStop"
+                class="next-stop line"
+                :class="onward.status"
+              >
                 <button class="grow" aria-label="选择前往下一站的交通方式" @tap="changeLeg(onward)">
                   <VoyageIcon :name="modeIcons[onward.mode]" />
                   <view class="grow">
@@ -852,7 +936,7 @@ function dropItem(i: number) {
               </view>
             </view>
           </scroll-view>
-          <view v-if="!phone && !editing && current && canEdit" class="detail-actions">
+          <view v-if="!phone && !editing && current && !viewedLeg && canEdit" class="detail-actions">
             <button class="tinted grow" :disabled="busy || uploading" @tap="start">
               <VoyageIcon name="pencil" :size="16" />
               编辑此安排
@@ -1238,6 +1322,44 @@ function dropItem(i: number) {
     padding: 16px 14px;
   }
 }
+.day-overview {
+  margin-top: 12px;
+}
+.route-end,
+.overview-leg {
+  width: 100%;
+  justify-content: flex-start;
+  height: auto;
+  min-height: 44px;
+  padding: 9px 0;
+  text-align: left;
+  white-space: normal;
+  gap: 10px;
+  font-size: 14px;
+  background: transparent;
+}
+.route-end > text {
+  border-radius: 50%;
+  background: var(--teal);
+  color: white;
+  width: 25px;
+  line-height: 25px;
+  text-align: center;
+  font-size: 12px;
+}
+.overview-leg,
+.leg-mode {
+  color: var(--teal);
+  font-size: 13px;
+  padding: 8px 12px;
+  background: #eef6f2;
+  border-radius: 10px;
+}
+.overview-leg {
+  width: auto;
+  margin-left: 12px;
+  min-height: 32px;
+}
 .add-child {
   padding: 0 3px;
   height: 30px;
@@ -1353,7 +1475,7 @@ function dropItem(i: number) {
     flex: none;
   }
   .panel.detail {
-    height: min(49vh, 440px);
+    height: min(49vh, 440px, max(160px, 100dvh - var(--trip-top) - var(--trip-bottom) - 312px));
     flex-shrink: 1;
   }
   .editing .detail {

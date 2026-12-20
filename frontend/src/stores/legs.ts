@@ -56,7 +56,7 @@ export function useLegs(trip: Ref<TripDetail | undefined>, items: Ref<Item[]>, d
   )
   const lines = computed(() =>
     legs.value
-      .filter((l) => l.path.length > 1)
+      .filter((l) => l.path.length > 1 && l.duration !== 0)
       .map((l) => ({ from: l.from, to: l.to, anchors: l.coords, path: l.path, approx: !l.real })),
   )
   return {
