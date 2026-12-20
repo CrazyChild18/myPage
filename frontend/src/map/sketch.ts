@@ -3,7 +3,8 @@ import { geoMercator, geoPath } from 'd3-geo'
 import { feature } from 'topojson-client'
 import type { Topology, GeometryCollection } from 'topojson-specification'
 import landData from 'world-atlas/land-50m.json'
-import type { Point } from './web'
+import { viewport } from './viewport'
+import type { Point, Route } from './web'
 const world = landData as unknown as Topology<{ land: GeometryCollection }>
 const land = feature(world, world.objects.land)
 type Coord = [number, number]
@@ -20,6 +21,7 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
   holder.appendChild(canvas)
   const projection = geoMercator().precision(2)
   const path = geoPath(projection, c)
+  let lines: Route[] = []
   let points: Point[] = [],
     located: Located[] = [],
     active = ''
@@ -43,12 +45,13 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
       right = Math.max(...xs),
       top = Math.min(...ys),
       bottom = Math.max(...ys)
+    const safe = viewport(holder)
     scale = Math.min(
-      Math.max(100, width - 128) / (right - left || 0.0001),
+      Math.max(100, safe.width - 136) / (right - left || 0.0001),
       Math.max(100, height - 255) / (bottom - top || 0.0001),
       350000,
     )
-    x = width / 2 - (scale * (left + right)) / 2
+    x = safe.center - (scale * (left + right)) / 2
     y = height / 2 - 32 - (scale * (top + bottom)) / 2
   }
   function render() {
@@ -61,7 +64,11 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
         [width, height],
       ])
     const city = scale > 9000
-    c.fillStyle = city ? '#eaf0e6' : '#b8dadb'
+    const wash = c.createLinearGradient(0, 0, width, height)
+    wash.addColorStop(0, '#c8e5da')
+    wash.addColorStop(0.46, '#ebf2e7')
+    wash.addColorStop(1, '#b9dfe8')
+    c.fillStyle = city ? wash : '#b8dadb'
     c.fillRect(0, 0, width, height)
     // At street scale the coast would be misleading. Draw a local grid instead.
     if (!city) {
@@ -89,12 +96,19 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
       const [px, py] = projection(toCoord(p))!
       return { ...p, x: px, y: py }
     })
-    c.beginPath()
-    located.forEach((p, i) => (i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)))
-    c.strokeStyle = '#236c5ac7'
-    c.lineWidth = 2.5
-    c.setLineDash([5, 6])
-    c.stroke()
+    for (const line of lines) {
+      c.beginPath()
+      line.path.forEach(([lat, lng], i) => {
+        const [px, py] = projection([lng, lat])!
+        if (i) c.lineTo(px, py)
+        else c.moveTo(px, py)
+      })
+      c.strokeStyle = '#236c5ac7'
+      c.lineWidth = 2.5
+      c.setLineDash(line.approx ? [5, 6] : [])
+      c.stroke()
+    }
+    const safe = viewport(holder)
     c.setLineDash([])
     const sorted = [...located].sort((a, b) => Number(a.id === active) - Number(b.id === active))
     c.textAlign = 'center'
@@ -123,7 +137,11 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
       c.font = '600 12px system-ui,sans-serif'
       const text = pt.title.length > 14 ? pt.title.slice(0, 13) + '…' : pt.title
       const w = Math.ceil(c.measureText(text).width) + 18
-      const left = clamp(pt.x - w / 2, width - w - 8) + 4,
+      const left =
+          clamp(pt.x - w / 2 - safe.center + safe.width / 2, safe.width - w - 8) +
+          4 +
+          safe.center -
+          safe.width / 2,
         top = pt.y < 90 ? pt.y + 24 : pt.y - 50
       if (
         labels.some((r) => r.left < left + w && left < r.left + r.width && Math.abs(r.top - top) < 29) ||
@@ -183,7 +201,20 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     }
   }
   return {
-    update(next: Point[], id: string, fit: boolean) {
+    update(next: Point[], id: string, fit: boolean, routes: Route[]) {
+      lines = routes
+      const selected = id !== active && located.find((p) => p.id === id)
+      if (selected && !fit) {
+        const safe = viewport(holder)
+        if (
+          Math.abs(selected.x - safe.center) > safe.width / 2 - 40 ||
+          selected.y < 70 ||
+          selected.y > height - 130
+        ) {
+          x += safe.center - selected.x
+          y += height / 2 - 32 - selected.y
+        }
+      }
       active = id
       points = next
       if (fit) layout()
@@ -194,7 +225,8 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
       else {
         const factor = Math.min(3e6, Math.max(35, scale * step)) / scale
         scale *= factor
-        x = width / 2 + (x - width / 2) * factor
+        const { center } = viewport(holder)
+        x = center + (x - center) * factor
         y = height / 2 + (y - height / 2) * factor
       }
       draw()

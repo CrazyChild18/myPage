@@ -7,7 +7,7 @@ import { itemType, labels, typeIcon, message, confirm } from '@/utils/ui'
 import VoyageIcon from './VoyageIcon.vue'
 import MoneyInput from './MoneyInput.vue'
 import dayjs from 'dayjs'
-const props = defineProps<{ item: Item; trip: TripDetail }>()
+const props = defineProps<{ item: Item; trip: TripDetail; timed?: boolean }>()
 const emit = defineEmits(['remove', 'move', 'reschedule'])
 const modes = ['walk', 'car', 'flight', 'train', 'high_speed_rail', 'bus', 'subway', 'ferry', 'other']
 const names = computed(() => modes.map((v) => labels[v]))
@@ -128,10 +128,10 @@ function schedule() {
         <text class="subhead">编辑{{ labels[itemType(item)] }}</text>
       </view>
       <view class="line">
-        <button class="icon-btn" aria-label="上移" @tap="$emit('move', -1)">
+        <button v-if="!timed" class="icon-btn" aria-label="上移" @tap="$emit('move', -1)">
           <VoyageIcon name="arrow-up" />
         </button>
-        <button class="icon-btn" aria-label="下移" @tap="$emit('move', 1)">
+        <button v-if="!timed" class="icon-btn" aria-label="下移" @tap="$emit('move', 1)">
           <VoyageIcon name="arrow-down" />
         </button>
       </view>

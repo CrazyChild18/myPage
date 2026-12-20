@@ -21,7 +21,12 @@
 | `PUT T` 或 `PATCH T` | 更新设置。日期调整会校验所有事件，地图变更清除旧路线 |
 | `DELETE T` | 所有者软删除 |
 | `PUT T/itinerary` | 1–500 条同事务变更。成功返回 `{ids,revision}`，ids 对应命令顺序 |
+| `GET T/leg?from=安排ID&to=安排ID&mode=car` | 查询出发安排最后一站至目标安排第一站的接驳。仅行程成员可读，查看者可用。缺省驾车 |
 | `POST T/routes` | 手动刷新交通，返回 updated、approximate、retained、missing 段数 |
+
+**相邻安排交通**随出发安排保存。通过 `PUT T/itinerary` 的 `changes[].fields.onward_mode` 写入 `car`、`walk` 或 `transit`。未传沿用旧值，历史数据默认 `car`。修改时间导致顺序改变时，出发偏好随原安排保留，重新计算到新下一站的路线。交通事件内部各站之间的 `details.mode` 单独维护。
+
+`GET T/leg` 使用库内坐标与本行程服务商，不接受客户端提供的地图密钥或任意坐标。成功返回 `{available:true,provider,geometry,duration_s,distance_m}`。geometry 为 WGS84 的 `[纬度,经度]` 序列。相同服务商、方式、坐标、城市的成功结果在服务端缓存 30 分钟。查询不改变行程版本。未配置、无路线或上游暂不可用返回 `{available:false}`。同一安排、方式无效、坐标缺失返回 400，安排不属于本行程或不可见返回 404。
 
 **写入版本**适用于修改现有行程及子资源的操作。JSON、multipart 带 `expected_revision`，或用 `X-Trip-Revision` 请求头。复制、对话与拒绝提案不修改源行程，无需该字段。409 返回最新版本时先取整包再对比，避免把最新版本号直接填入旧命令。除明确返回版本的操作，写成功后刷新整包。
 

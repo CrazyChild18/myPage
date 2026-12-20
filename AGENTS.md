@@ -14,8 +14,8 @@
 | 改动 | 前端 | 后端和验证 |
 | --- | --- | --- |
 | 登录、权限、共享 | `frontend/src/stores/auth.ts`、`pages/profile`、`pages-trip/settings.vue` | `backend/app.py`、`auth.py`、`access.py`、`members.py`，测 viewer、editor、owner、非成员管理员 |
-| 行程、草稿、冲突 | `stores/itinerary.ts`、`stores/draft.ts`、`components/Editor.vue` | `backend/trips.py`、`events.py`，同时跑 `frontend/tests` 与 `tests/test_workflows.py` |
-| 地图及地球 | `components/MapCanvas.vue`、`Atlas.vue`、`map/` | `backend/maps.py`、`providers.py`、`coordinates.py`，先测无密钥，再独立测试真实供应商 |
+| 行程、草稿、冲突 | `stores/itinerary.ts`、`stores/draft.ts`、`components/Editor.vue`、`components/DayCalendar.vue`、`stores/calendar.ts` | `backend/trips.py`、`events.py`，同时跑 `frontend/tests` 与 `tests/test_workflows.py` |
+| 地图及地球 | `components/MapCanvas.vue`、`Atlas.vue`、`stores/legs.ts`、`map/` | `backend/maps.py`、`providers.py`、`coordinates.py`，先测无密钥，再独立测试真实供应商 |
 | 账本、清单、文件 | `components/Expenses.vue`、`Checklist.vue`、`Attachments.vue` | 同名 Python 蓝图和 `files.py`，检查版本冲突、原文件、成员移除与金额 |
 | 智能问答 | `components/Assistant.vue` | `backend/assistant.py`、`proposals.py`、`bridge/`。区分规则模拟模型与真实模型 |
 | 数据迁移 | 对应 DTO 在 `api/trips.ts` | 追加 `schema-vN.sql` 并登记 `backend/database.py`，更新 `tests/test_migration.py` 和迁移核对脚本 |

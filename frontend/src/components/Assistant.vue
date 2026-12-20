@@ -4,7 +4,12 @@ import { api, path, type TripDetail } from '@/api/trips'
 import { API_BASE, headers } from '@/api/request'
 import { confirm, message, toast, open, labels as uiLabels } from '@/utils/ui'
 import VoyageIcon from './VoyageIcon.vue'
-const props = defineProps<{ trip?: TripDetail; editing?: boolean; docked?: boolean }>()
+const props = defineProps<{
+  trip?: TripDetail
+  editing?: boolean
+  docked?: boolean
+  mobileDocked?: boolean
+}>()
 const emit = defineEmits(['refresh'])
 const visible = ref(false),
   ready = ref(false),
@@ -290,7 +295,7 @@ function visitNewTrip(slug: string) {
 }
 </script>
 <template>
-  <view v-if="!visible" class="chat-fab" :class="{ raised: editing, docked }">
+  <view v-if="!visible" class="chat-fab" :class="{ raised: editing, docked, mobileDocked }">
     <button class="primary" aria-label="打开旅行助手" @tap="show">
       <VoyageIcon name="sparkles" :size="21" />
       <text class="desktop">旅行助手</text>
@@ -463,6 +468,11 @@ function visitNewTrip(slug: string) {
 }
 @media (min-width: 921px) {
   .chat-fab.docked {
+    display: none;
+  }
+}
+@media (max-width: 920px) {
+  .chat-fab.mobileDocked {
     display: none;
   }
 }

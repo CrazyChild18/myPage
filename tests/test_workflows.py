@@ -571,6 +571,75 @@ class Workflows(unittest.TestCase):
             self.assertEqual(len(result["geometry"]), 2)
             self.assertAlmostEqual(result["geometry"][1][0], p[0] + 0.001, places=4)
 
+    def test_day_transfer_membership_cache_and_mode(self):
+        from backend import providers
+
+        second = {
+            **FIELDS,
+            "time": "12:00",
+            "end_time": "13:30",
+            "stops": [dict(name="公园", lat=47.55, lng=8.3)],
+        }
+        a, b = self.save(CREATE, dict(op="create", fields=second))["ids"]
+        url = self.path + f"/leg?from={a}&to={b}"
+        self.assertEqual(self.alice.get(url).status_code, 404)
+        self.assertEqual(self.owner.get(url + "&mode=ferry").status_code, 400)
+        self.assertFalse(self.owner.get(url).json["available"])
+        other = self.create()
+        self.assertEqual(self.owner.get(other + f"/leg?from={a}&to={b}").status_code, 404)
+        self.write("/members", dict(name="小艾", user_id=self.alice_id, role="viewer"))
+        rev = self.bundle()["revision"]
+        route = dict(
+            geometry=[[47.53, 8.2], [47.55, 8.3]],
+            duration_seconds=120,
+            distance_meters=100,
+            coord_system="wgs84",
+        )
+        with (
+            patch.object(self.api.maps, "GOOGLE_MAPS_API_KEY", "test"),
+            patch.object(self.api.maps.maps, "throttle"),
+            patch.object(providers, "google_route", return_value=route) as call,
+        ):
+            result = self.alice.get(url + "&mode=transit")
+            self.assertEqual(result.status_code, 200, result.json)
+            self.assertEqual(result.json["duration_s"], 120)
+            self.assertEqual(result.json, self.owner.get(url + "&mode=transit").json)
+            call.assert_called_once_with(47.53, 8.2, 47.55, 8.3, "transit")
+            call.side_effect = TimeoutError()
+            self.assertFalse(self.owner.get(url + "&mode=walk").json["available"])
+        self.assertEqual(self.bundle()["revision"], rev)
+        self.save(
+            dict(op="update", id=a, fields=dict(onward_mode="transit", time="09:15", end_time="11:45"))
+        )
+        self.save(dict(op="update", id=a, fields=dict(onward_mode="ferry")), status=400)
+        self.save(dict(op="update", id=a, fields=dict(title="早上散步")))
+        first = next(i for i in self.bundle()["itinerary_items"] if i["id"] == a)
+        self.assertEqual(
+            (first["onward_mode"], first["time"], first["end_time"]), ("transit", "09:15", "11:45")
+        )
+
+    def test_transit_adapters_combine_walk_and_bus(self):
+        from backend import providers
+
+        part = dict(
+            walking=dict(steps=[dict(polyline="121,38;121.01,38.01")]),
+            bus=dict(buslines=[dict(polyline="121.01,38.01;121.02,38.02")]),
+        )
+        data = dict(route=dict(transits=[dict(duration="600", distance="2000", segments=[part])]))
+        with patch.object(providers, "amap_request", return_value=data):
+            result = providers.amap_transit(38, 121, 38.02, 121.02, "大连", "大连")
+            self.assertEqual(result["duration_seconds"], 600)
+            self.assertEqual(result["geometry"], [[38, 121], [38.01, 121.01], [38.02, 121.02]])
+        steps = [
+            dict(polyline=[38, 121, 10000, 10000]),
+            dict(lines=[dict(polyline=[38.01, 121.01, 10000, 10000])]),
+        ]
+        data = dict(result=dict(routes=[dict(duration=10, distance=2000, steps=steps)]))
+        with patch.object(providers, "tencent_request", return_value=data):
+            result = providers.tencent_route(38, 121, 38.02, 121.02, "transit")
+            self.assertEqual(result["duration_seconds"], 600)
+            self.assertEqual(len(result["geometry"]), 3)
+
     def test_route_budget_and_manual_retry_preserve_known_segments(self):
         from backend import providers
 

@@ -115,6 +115,20 @@ onUnmounted(() => document.removeEventListener('visibilitychange', hide))
   margin-left: 8px;
   font-size: 12px;
 }
+@media (min-width: 921px) {
+  .player {
+    margin: 0;
+    border: 0;
+    padding: 0;
+    gap: 6px;
+  }
+  .player button.flat {
+    background: var(--teal);
+    color: white;
+    border-radius: 22px;
+    padding: 0 13px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .fill {
     transition: none;

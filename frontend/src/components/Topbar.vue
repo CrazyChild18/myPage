@@ -172,4 +172,9 @@ function goProfile() {
   padding-top: calc(var(--status-bar-height) + 39px);
 }
 /* #endif */
+@media (min-width: 1150px) and (max-width: 1299px) {
+  .wide .wordmark {
+    display: none;
+  }
+}
 </style>

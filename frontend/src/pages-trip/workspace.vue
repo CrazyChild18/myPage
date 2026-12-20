@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, provide, nextTick } from 'vue'
+import DayCalendar from '@/components/DayCalendar.vue'
+import { clock, modeNames, modeIcons, modes, type Leg } from '@/stores/calendar'
+import { useLegs } from '@/stores/legs'
 import { writerKey } from '@/stores/trip'
 import { useFileUpload } from '@/utils/files'
 import ItemPhotos from '@/components/ItemPhotos.vue'
@@ -47,6 +50,68 @@ const {
   reconcile,
   write,
 } = useItinerary()
+const calendarDay = computed(() => !!date.value && date.value !== 'later')
+const canPlay = computed(
+  () =>
+    calendarDay.value &&
+    visible.value.filter(
+      (i) =>
+        i.status !== 'cancelled' &&
+        i.stops.some((s) => s.lat != null && s.lng != null && (s.lat || s.lng)),
+    ).length >= 2,
+)
+const leftClosed = ref(false),
+  rightClosed = ref(false)
+const slotTime = ref<number>()
+const { legs, lines, refreshLegs } = useLegs(trip, visible, date)
+const onward = computed(() => legs.value.find((l) => l.from === active.value))
+const selectedIndex = computed(() => visible.value.findIndex((i) => i.id === active.value) + 1)
+const nextStop = computed(() => visible.value.find((i) => i.id === onward.value?.to))
+function changeLeg(l: Leg) {
+  const to = visible.value.find((i) => i.id === l.to)
+  if (!canEdit.value || saving.value || uploading.value || busy.value) {
+    toast(l.label + ' · ' + l.note)
+    return
+  }
+  uni.showActionSheet({
+    title: '前往' + (to?.title || '下一站') + ' · 选择后保存行程生效',
+    itemList: modes.map((m) => modeNames[m] + (l.mode === m ? ' · 当前' : '')),
+    success: ({ tapIndex }) => {
+      const mode = modes[tapIndex]
+      if (!mode || mode === l.mode || !legs.value.some((x) => x.from === l.from && x.to === l.to)) return
+      if (!editing.value) start()
+      if (!editing.value) return
+      const item = items.value.find((i) => i.id === l.from)
+      if (item) {
+        item.onward_mode = mode
+        choose(l.from)
+        rightClosed.value = false
+      }
+    },
+  })
+}
+function adjust(id: string, time: string, end: string) {
+  if (!editing.value || saving.value) return
+  const item = items.value.find((i) => i.id === id)
+  if (!item) return
+  choose(id)
+  item.time = time
+  item.end_time = end
+  reschedule()
+}
+function pickItem(id: string) {
+  rightClosed.value = false
+  choose(id, true)
+}
+function fromMap(id: string) {
+  rightClosed.value = false
+  choose(id)
+}
+function createAt(at?: number) {
+  if (!canEdit.value || saving.value || uploading.value || busy.value) return
+  slotTime.value = at
+  addMenu.value = true
+}
 provide(writerKey, write)
 const gallery = ref<InstanceType<typeof ItemPhotos>>()
 const { selectFile, uploading } = useFileUpload(async (file) => {
@@ -114,6 +179,7 @@ async function routes() {
     ))
   ) {
     await write('/routes', 'POST', {}, ({ updated, approximate, missing, retained }) => {
+      refreshLegs()
       const report = [
         updated && '已更新 ' + updated + ' 段',
         approximate && '示意线 ' + approximate + ' 段',
@@ -132,19 +198,22 @@ async function routes() {
 }
 function addOne(k: string) {
   addMenu.value = false
-  add(k)
+  if (!editing.value) start()
+  rightClosed.value = false
+  add(k, slotTime.value)
+  slotTime.value = undefined
 }
 function shift(n: number) {
   move(active.value, visible.value.findIndex((i) => i.id === active.value) + n)
 }
 const timeText = (s: string) => s || '待定'
 function editSelected() {
+  rightClosed.value = false
   start()
   tab.value = current.value ? 'detail' : 'timeline'
 }
 function addFirst() {
-  if (!editing.value) start()
-  addMenu.value = true
+  createAt()
 }
 function dropItem(i: number) {
   move(drag.value, i)
@@ -158,7 +227,7 @@ function dropItem(i: number) {
         <button class="icon-btn" aria-label="返回我的行程" @tap="leave">
           <VoyageIcon name="arrow-left" :size="20" />
         </button>
-        <view v-if="trip" class="grow">
+        <view v-if="trip" class="grow trip-title">
           <view class="subhead truncate">{{ trip.title }}</view>
           <view class="small truncate">
             {{ formatDateRange(trip.start_date, trip.end_date) }} · {{ trip.day_count }} 天
@@ -238,9 +307,32 @@ function dropItem(i: number) {
         >
           {{ name }}
         </button>
+        <button class="ask-inline" aria-label="打开旅行助手" @tap="assistant?.show()">
+          <VoyageIcon name="sparkles" :size="18" />
+        </button>
       </view>
-      <view class="panels" :class="'show-' + tab">
-        <view class="block timeline panel">
+      <view
+        class="panels"
+        :class="[
+          'show-' + tab,
+          { 'hide-left': leftClosed, 'hide-right': rightClosed, 'single-day': calendarDay },
+        ]"
+      >
+        <button
+          class="desktop toggle left-toggle"
+          :aria-label="leftClosed ? '展开时间轴' : '收起时间轴'"
+          @tap="leftClosed = !leftClosed"
+        >
+          <VoyageIcon :name="leftClosed ? 'chevron-right' : 'chevron-left'" :size="17" />
+        </button>
+        <button
+          class="desktop toggle right-toggle"
+          :aria-label="rightClosed ? '展开详情' : '收起详情'"
+          @tap="rightClosed = !rightClosed"
+        >
+          <VoyageIcon :name="rightClosed ? 'chevron-left' : 'chevron-right'" :size="17" />
+        </button>
+        <view class="block timeline panel" :class="{ daily: calendarDay }">
           <view class="spread panel-head">
             <picker
               :range="dayOptions"
@@ -286,84 +378,112 @@ function dropItem(i: number) {
               待排
             </button>
           </scroll-view>
-          <view class="spread section">
-            <text class="bold">
-              {{ date === 'later' ? '灵感' : date ? '当天安排' : '行程概览' }} · {{ visible.length }}
-            </text>
-            <button class="flat mini" v-if="editing" @tap="addMenu = true">
-              <VoyageIcon name="plus" :size="15" />
-              添加安排
-            </button>
-            <text v-else class="small">{{ labels[trip.role] }}</text>
-          </view>
-          <scroll-view
-            scroll-y
-            class="body grow"
-            :scroll-into-view="editing ? '' : 'row-' + active"
-            :scroll-with-animation="true"
-          >
-            <view v-if="!visible.length" class="empty">
-              <VoyageIcon name="sun" :size="29" />
-              {{ date === 'later' ? '暂时没有待安排的灵感' : '今天还没有安排' }}
-              <button v-if="canEdit" class="outline" @tap="addFirst">添加第一项</button>
+          <DayCalendar
+            v-if="calendarDay"
+            :day="date"
+            :items="visible"
+            :active="active"
+            :zone="trip.timezone"
+            :editing="editing"
+            :can-edit="canEdit"
+            :shown="!leftClosed"
+            :tab="tab"
+            :legs="legs"
+            @pick="pickItem"
+            @adjust="adjust"
+            @leg="changeLeg"
+            @add="createAt"
+          />
+          <template v-else>
+            <view class="spread section">
+              <text class="bold">
+                {{ date === 'later' ? '灵感' : date ? '当天安排' : '行程概览' }} · {{ visible.length }}
+              </text>
+              <button class="flat mini" v-if="editing" @tap="createAt()">
+                <VoyageIcon name="plus" :size="15" />
+                添加安排
+              </button>
+              <text v-else class="small">{{ labels[trip.role] }}</text>
             </view>
-            <view v-for="(item, i) in visible" :key="item.id" :id="'row-' + item.id">
-              <view v-if="!date && (i === 0 || item.date !== visible[i - 1].date)" class="small section">
-                {{ dateLabel(item.date) }}
+            <scroll-view
+              scroll-y
+              class="body grow"
+              :scroll-into-view="editing ? '' : 'row-' + active"
+              :scroll-with-animation="true"
+            >
+              <view v-if="!visible.length" class="empty">
+                <VoyageIcon name="sun" :size="29" />
+                {{ date === 'later' ? '暂时没有待安排的灵感' : '今天还没有安排' }}
+                <button v-if="canEdit" class="outline" @tap="addFirst">添加第一项</button>
               </view>
-              <view
-                class="timeline-item row click"
-                :class="{ picked: item.id === active }"
-                :draggable="editing"
-                @dragstart="drag = item.id"
-                @dragover.prevent
-                @drop.prevent="dropItem(i)"
-                role="button"
-                tabindex="0"
-                @keydown.enter="choose(item.id, true)"
-                @tap="choose(item.id, true)"
-              >
-                <view class="time">
-                  {{ date && date !== 'later' && item.date < date ? '跨日' : timeText(item.time) }}
-                  <view class="small">
-                    {{
-                      item.end_date > item.date ? dayjs(item.end_date).format('MM.DD') : item.end_time
-                    }}
+              <view v-for="(item, i) in visible" :key="item.id" :id="'row-' + item.id">
+                <view
+                  v-if="!date && (i === 0 || item.date !== visible[i - 1].date)"
+                  class="small section"
+                >
+                  {{ dateLabel(item.date) }}
+                </view>
+                <view
+                  class="timeline-item row click"
+                  :class="{ picked: item.id === active }"
+                  :draggable="editing"
+                  @dragstart="drag = item.id"
+                  @dragover.prevent
+                  @drop.prevent="dropItem(i)"
+                  role="button"
+                  tabindex="0"
+                  @keydown.enter="choose(item.id, true)"
+                  @tap="choose(item.id, true)"
+                >
+                  <view class="time">
+                    {{ date && date !== 'later' && item.date < date ? '跨日' : timeText(item.time) }}
+                    <view class="small">
+                      {{
+                        item.end_date > item.date ? dayjs(item.end_date).format('MM.DD') : item.end_time
+                      }}
+                    </view>
+                  </view>
+                  <view :class="['type-dot', itemType(item)]">
+                    <VoyageIcon :name="itemIcon(item)" :size="17" />
+                  </view>
+                  <view class="grow">
+                    <view class="bold break">{{ item.title || '未命名安排' }}</view>
+                    <view class="small truncate">
+                      {{
+                        item.stops[0]?.name && item.stops[0]?.name !== item.title
+                          ? item.stops[0].name
+                          : item.stops[0]?.city || labels[itemType(item)]
+                      }}
+                    </view>
+                  </view>
+                  <VoyageIcon
+                    v-if="!editing && item.overlaps_with"
+                    name="triangle-alert"
+                    color="#b65736"
+                    :size="16"
+                  />
+                  <view v-if="editing" class="muted desktop">
+                    <VoyageIcon name="grip-vertical" :size="16" />
+                  </view>
+                  <view v-else-if="item.id === active" class="mobile" @tap.stop="choose(item.id, true)">
+                    <VoyageIcon name="chevron-right" />
                   </view>
                 </view>
-                <view :class="['type-dot', itemType(item)]">
-                  <VoyageIcon :name="itemIcon(item)" :size="17" />
-                </view>
-                <view class="grow">
-                  <view class="bold break">{{ item.title || '未命名安排' }}</view>
-                  <view class="small truncate">
-                    {{
-                      item.stops[0]?.name && item.stops[0]?.name !== item.title
-                        ? item.stops[0].name
-                        : item.stops[0]?.city || labels[itemType(item)]
-                    }}
-                  </view>
-                </view>
-                <VoyageIcon
-                  v-if="!editing && item.overlaps_with"
-                  name="triangle-alert"
-                  color="#b65736"
-                  :size="16"
-                />
-                <view v-if="editing" class="muted desktop">
-                  <VoyageIcon name="grip-vertical" :size="16" />
-                </view>
-                <view v-else-if="item.id === active" class="mobile" @tap.stop="choose(item.id, true)">
-                  <VoyageIcon name="chevron-right" />
-                </view>
               </view>
-            </view>
-          </scroll-view>
+            </scroll-view>
+          </template>
         </view>
         <view class="panel map-area">
-          <MapCanvas :trip="trip" :items="visible" :active="active" :day="date" @select="choose" />
-          <view v-if="current" class="placard">
-            <view class="row click" @tap="tab = 'detail'">
+          <MapCanvas
+            :trip="trip"
+            :items="visible"
+            :active="active"
+            :day="date"
+            :connections="lines"
+            @select="fromMap"
+          />
+          <view v-if="current" class="placard" :class="{ inactive: editing || !canPlay }">
+            <view class="row click placard-title" @tap="pickItem(current.id)">
               <view :class="['type-dot', itemType(current)]">
                 <VoyageIcon :name="itemIcon(current)" />
               </view>
@@ -394,6 +514,7 @@ function dropItem(i: number) {
               </view>
               <template v-if="editing">
                 <Editor
+                  :timed="calendarDay"
                   v-if="current"
                   :key="current.id"
                   :item="current"
@@ -403,7 +524,7 @@ function dropItem(i: number) {
                   @remove="remove"
                 />
                 <view v-else class="empty">选择时间轴上的安排，或添加一项。</view>
-                <button class="outline add-more" @tap="addMenu = true">
+                <button class="outline add-more" @tap="createAt()">
                   <VoyageIcon name="plus" />
                   添加安排
                 </button>
@@ -411,7 +532,10 @@ function dropItem(i: number) {
               <template v-else>
                 <view class="spread">
                   <text class="subhead">安排详情</text>
-                  <text class="small">{{ title }}</text>
+                  <text class="small">
+                    {{ title
+                    }}{{ calendarDay && current ? ' · ' + selectedIndex + '/' + visible.length : '' }}
+                  </text>
                 </view>
                 <view v-if="current" class="flex-col fact">
                   <view class="row">
@@ -491,6 +615,7 @@ function dropItem(i: number) {
                     <text>{{ selectedCost.category }}</text>
                     <text class="bold">{{ money(selectedCost.base_amount) }}</text>
                   </view>
+
                   <button
                     v-if="attachments.length"
                     class="outline"
@@ -502,6 +627,19 @@ function dropItem(i: number) {
                 </view>
                 <view v-else class="empty">在时间轴或地图上选择安排</view>
               </template>
+              <view v-if="onward && nextStop" class="next-stop line" :class="onward.status">
+                <button class="grow" aria-label="选择前往下一站的交通方式" @tap="changeLeg(onward)">
+                  <VoyageIcon :name="modeIcons[onward.mode]" />
+                  <view class="grow">
+                    <view class="truncate bold">下一站 · {{ nextStop.title || '新安排' }}</view>
+                    <view class="small">{{ onward.label }} · {{ onward.note }}</view>
+                  </view>
+                  <VoyageIcon v-if="canEdit" name="chevron-down" :size="14" />
+                </button>
+                <button class="jump" aria-label="查看下一站详情" @tap="pickItem(nextStop.id)">
+                  <VoyageIcon name="chevron-right" :size="17" />
+                </button>
+              </view>
             </view>
           </scroll-view>
           <view v-if="!editing && current" class="detail-actions" :class="{ 'read-only': !canEdit }">
@@ -543,7 +681,11 @@ function dropItem(i: number) {
         </button>
       </view>
     </Modal>
-    <Modal v-if="addMenu" title="添加安排" @close="addMenu = false">
+    <Modal
+      v-if="addMenu"
+      :title="slotTime === undefined ? '添加安排' : clock(slotTime) + ' 添加安排'"
+      @close="addMenu = false"
+    >
       <view class="cols">
         <button
           v-for="k in ['activity', 'meal', 'transport', 'lodging']"
@@ -560,7 +702,8 @@ function dropItem(i: number) {
       v-if="trip"
       ref="assistant"
       :trip="trip"
-      :docked="!!current && !editing"
+      :docked="editing || (!!current && !rightClosed)"
+      mobile-docked
       :editing="editing"
       @refresh="reload()"
     />
@@ -588,12 +731,50 @@ function dropItem(i: number) {
   color: var(--teal);
 }
 .panels {
-  padding: 16px;
-  display: grid;
-  grid-template-columns: minmax(295px, 25%) 1fr minmax(318px, 26%);
-  gap: 15px;
-  height: calc(100vh - var(--nav) - 56px);
-  min-height: 565px;
+  --edge: 18px;
+  --timeline: clamp(314px, 25.5vw, 400px);
+  --details: clamp(310px, 24vw, 384px);
+  --west: calc(var(--edge) + var(--timeline));
+  --east: calc(var(--edge) + var(--details));
+  position: relative;
+  isolation: isolate;
+  height: calc(100vh - var(--nav) - 55px);
+  min-height: 520px;
+  overflow: hidden;
+}
+.toggle {
+  display: none;
+}
+.next-stop button {
+  height: auto;
+  text-align: left;
+  min-width: 0;
+  padding: 0;
+  gap: 9px;
+  color: inherit;
+}
+.next-stop .jump {
+  border-left: 1px solid #23493922;
+  width: 30px;
+  border-radius: 0;
+  height: 34px;
+  padding-left: 6px;
+}
+.next-stop {
+  margin-top: 16px;
+  background: #ffffffb8;
+  border-radius: 15px;
+  text-align: left;
+  height: auto;
+  padding: 12px 13px;
+}
+.next-stop.tight {
+  background: #fff0dc;
+  color: #a54709;
+}
+.next-stop.conflict {
+  background: #fce8e5;
+  color: #ae3131;
 }
 .saving .panels {
   pointer-events: none;
@@ -793,12 +974,158 @@ function dropItem(i: number) {
   width: 100%;
   margin: 15px 0;
 }
-@media (max-width: 1100px) {
-  .panels {
-    padding: 10px;
-    gap: 10px;
-    grid-template-columns: 270px 1fr 300px;
+@media (min-width: 921px) {
+  .panels.hide-left {
+    --west: 0px;
   }
+  .panels.hide-right {
+    --east: 0px;
+  }
+  .hide-left .timeline,
+  .hide-right .detail {
+    display: none;
+  }
+  .panel.map-area {
+    position: absolute;
+    inset: 0;
+    border-radius: 0;
+  }
+  .panel.block,
+  .placard,
+  .toggle {
+    border: 1px solid rgba(255, 255, 255, 0.94);
+    background: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.82),
+      rgba(249, 254, 253, 0.61) 52%,
+      rgba(248, 254, 255, 0.72)
+    );
+    backdrop-filter: blur(23px) saturate(145%);
+    -webkit-backdrop-filter: blur(23px) saturate(145%);
+    box-shadow:
+      inset 1px 1px 1px #ffffffdb,
+      inset -1px -1px 2px #ffffffab,
+      0 8px 32px #22454921,
+      0 1px 4px #26494319;
+    border-radius: 28px;
+  }
+  .panel.block {
+    position: absolute;
+    z-index: 6;
+    top: var(--edge);
+    bottom: 22px;
+    height: auto;
+  }
+  .timeline {
+    left: var(--edge);
+    width: var(--timeline);
+  }
+  .detail {
+    right: var(--edge);
+    width: var(--details);
+  }
+  .toggle {
+    display: flex;
+    height: 38px;
+    width: 28px;
+    position: absolute;
+    z-index: 7;
+    top: calc(50% - 19px);
+    color: #1c554a;
+    padding: 0;
+  }
+  .left-toggle {
+    left: calc(var(--west) + 6px);
+  }
+  .right-toggle {
+    right: calc(var(--east) + 6px);
+  }
+  .placard {
+    left: calc((100% + var(--west) - var(--east)) / 2);
+    bottom: 28px;
+    width: calc(100% - var(--west) - var(--east) - 26px);
+    max-width: 344px;
+    padding: 10px 14px;
+  }
+  .placard-title {
+    display: none;
+  }
+  .placard.inactive {
+    display: none;
+  }
+  .detail-actions button,
+  .strip button {
+    border-radius: 22px;
+  }
+  .detail-actions .tinted {
+    background: #ffffffba;
+  }
+  .panel-head {
+    padding: 17px 18px 11px;
+  }
+  .dayselect {
+    font-size: 18px;
+  }
+  .panel-head .icon-btn {
+    background: #ffffffad;
+    height: 31px;
+  }
+  .strip {
+    padding-bottom: 12px;
+  }
+}
+@media (min-width: 1150px) {
+  .panels {
+    height: calc(100vh - var(--nav) - 1px);
+  }
+  .navigation {
+    position: absolute;
+    top: calc((var(--nav) - 43px) / 2);
+    height: 43px;
+    left: 48%;
+    transform: translateX(-50%);
+    padding: 4px;
+    background: #edf2ef;
+    border: 0;
+    border-radius: 24px;
+  }
+  .links {
+    gap: 1px;
+  }
+  .links button {
+    border-radius: 21px;
+    font-size: 13px;
+  }
+  .links .here {
+    background: white;
+    box-shadow: 0 1px 4px #20493418;
+    border: none;
+  }
+  .navigation > .flat,
+  .members .avatars {
+    display: none;
+  }
+  .trip-title {
+    max-width: calc(48vw - 481px);
+    margin-right: auto;
+  }
+  .members {
+    padding: 0 4px;
+  }
+}
+@media (min-width: 1150px) and (max-width: 1299px) {
+  .trip-title {
+    max-width: 230px;
+  }
+}
+@media (min-width: 921px) and (max-width: 1149px) {
+  .panels {
+    --edge: 10px;
+    --timeline: 304px;
+    --details: 290px;
+  }
+}
+@media (max-width: 1200px) {
   .detail-in {
     padding: 16px 14px;
   }
@@ -827,6 +1154,11 @@ function dropItem(i: number) {
   .panel {
     height: auto;
   }
+  .switch .ask-inline {
+    flex: none;
+    width: 42px;
+    color: var(--teal);
+  }
   .switch {
     display: flex;
     margin: 12px 14px 0;
@@ -842,6 +1174,16 @@ function dropItem(i: number) {
   .panels:not(.show-detail) .detail,
   .panels:not(.show-timeline) .timeline {
     display: none;
+  }
+  .single-day.show-timeline {
+    padding-bottom: 0;
+  }
+  .timeline.daily {
+    height: calc(100vh - var(--nav) - 146px - env(safe-area-inset-bottom, 0px));
+    min-height: 320px;
+  }
+  .editing .timeline.daily {
+    height: calc(100vh - var(--nav) - 198px - env(safe-area-inset-bottom, 0px));
   }
   .body {
     height: auto;

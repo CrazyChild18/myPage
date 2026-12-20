@@ -66,6 +66,7 @@ def mark_overlaps(rows):
 def read(db, tid, item_id=None, *, check_times=False):
     sql = """
     SELECT i.id,i.title,i.description,i.type,i.status,i.starts_at,i.ends_at,i.timezone,i.end_timezone,
+           COALESCE(i.metadata->>'onward_mode','car') AS onward_mode,
            i.journey_id,i.parent_item_id,i.revision,p.day_index,p.span_end_day_index,p.sort_order,
            COALESCE(to_jsonb(a),to_jsonb(t),to_jsonb(l)) - ARRAY['item_id','revision','updated_at'] AS details,
            (SELECT jsonb_agg(to_jsonb(s) - ARRAY['item_id','revision','updated_at'] ORDER BY seq)
@@ -209,6 +210,14 @@ def save(db, trip, raw, previous=None, *, new_id=None, legacy=False, restore=Fal
           (id,trip_id,type,title,description,status,starts_at,ends_at,timezone,end_timezone,journey_id,parent_item_id)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
             (iid, tid, kind, *fields),
+        )
+    if "onward_mode" in raw and (previous or {}).get("onward_mode", "car") != raw["onward_mode"]:
+        if raw["onward_mode"] not in ("car", "walk", "transit"):
+            raise ValueError("请选择驾车、步行或公共交通")
+        db.execute(
+            """UPDATE itinerary_items SET metadata=jsonb_set(metadata,'{onward_mode}',to_jsonb(?::text))
+            WHERE trip_id=? AND id=?""",
+            (raw["onward_mode"], tid, iid),
         )
     if (
         previous

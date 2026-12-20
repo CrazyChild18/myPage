@@ -1,0 +1,111 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  blocksFor,
+  dayItems,
+  dayLegs,
+  describeLeg,
+  dragged,
+  interval,
+  localClock,
+} from '../src/stores/calendar.ts'
+import { camera } from '../src/map/viewport.ts'
+
+const day = '2027-02-03'
+const place = { lat: 38.91, lng: 121.6 }
+const a = {
+  id: 'A',
+  type: 'activity',
+  date: day,
+  end_date: day,
+  time: '09:00',
+  end_time: '10:30',
+  timezone: 'Asia/Shanghai',
+  end_timezone: 'Asia/Shanghai',
+  stops: [place],
+}
+const b = { ...a, id: 'B', time: '11:00', end_time: '12:00', stops: [{ lat: 38.92, lng: 121.7 }] }
+test('daily time order is independent of list order and scales in minutes', () => {
+  const list = [b, a]
+  const ordered = dayItems(list, day)
+  assert.deepEqual(ordered, [a, b])
+  assert.equal(dayItems(list, ''), list)
+  assert.equal(dayItems(list, 'later'), list)
+  const [first, second] = blocksFor(ordered, day, 1.5)
+  assert.equal(first.top, 810)
+  assert.equal(second.top - first.top, 180)
+  assert.equal(first.height, 133)
+})
+test('short events share columns without false time conflicts', () => {
+  const instant = { ...a, time: '10:55', end_time: '10:55' }
+  const cards = blocksFor([instant, b], day, 1)
+  assert.equal(cards[0].count, 2)
+  assert.equal(cards[1].lane, 1)
+  assert.ok(cards.every((c) => !c.conflict))
+  const overlap = blocksFor([{ ...a, end_time: '11:15' }, b], day, 1)
+  assert.ok(overlap.every((c) => c.conflict))
+  const cancelled = blocksFor([{ ...a, end_time: '11:15', status: 'cancelled' }, b], day, 1)
+  assert.ok(cancelled.every((c) => !c.conflict))
+})
+test('move and resize snap, preserve duration on move and stay on the same date', () => {
+  assert.deepEqual(dragged(a, 'move', 22), { time: '09:15', end_time: '10:45' })
+  assert.deepEqual(dragged(a, 'move', -600), { time: '00:00', end_time: '01:30' })
+  assert.deepEqual(dragged(a, 'move', 1200), { time: '22:29', end_time: '23:59' })
+  assert.deepEqual(dragged(a, 'resize', 32), { time: '09:00', end_time: '11:00' })
+  assert.equal(dragged(a, 'resize', -200).end_time, '09:01')
+})
+test('overnight clips to midnight and lodging only anchors arrival or checkout', () => {
+  const next = '2027-02-04',
+    flight = { ...a, end_date: next, end_time: '01:30' }
+  assert.equal(interval(flight, day).end, 1440)
+  assert.equal(interval(flight, next).start, 0)
+  assert.equal(interval(flight, next).end, 90)
+  const stay = { ...flight, type: 'lodging' }
+  assert.equal(interval(stay, day).end, 540)
+  assert.equal(interval(stay, next).start, 90)
+  assert.equal(interval(stay, next).checkout, true)
+})
+test('transfer uses last to first, skips cancelled stops and separates estimates from routes', () => {
+  const [leg] = dayLegs(
+    [{ ...a, stops: [{}, place], onward_mode: 'walk' }, { ...a, status: 'cancelled' }, b],
+    day,
+  )
+  assert.equal(leg.mode, 'walk')
+  assert.equal(leg.gap, 30)
+  assert.deepEqual(leg.coords, [
+    [38.91, 121.6],
+    [38.92, 121.7],
+  ])
+  const guess = describeLeg(leg)
+  assert.equal(guess.real, false)
+  assert.match(guess.label, /估算/)
+  assert.equal(guess.status, 'tight')
+  const real = describeLeg(leg, { available: true, duration_s: 1201, geometry: leg.coords })
+  assert.equal(real.spare, 9)
+  assert.equal(real.real, true)
+  assert.equal(describeLeg({ ...leg, gap: -15 }).status, 'conflict')
+  assert.equal(describeLeg(dayLegs([{ ...a, stops: [] }, b], day)[0]).duration, null)
+})
+test('trip-zone clock and cross-zone transfer use absolute time', () => {
+  assert.deepEqual(localClock(new Date('2027-02-02T16:15:00Z'), 'Asia/Shanghai'), { day, minute: 15 })
+  const [leg] = dayLegs([a, { ...b, timezone: 'Asia/Tokyo' }], day)
+  assert.equal(leg.gap, -30)
+})
+test('camera keeps the trip between the panels and wraps across the dateline', () => {
+  const points = [
+    { lat: 0, lng: 179 },
+    { lat: 0, lng: -179 },
+  ]
+  const center = camera(points, 1400, 800, { width: 600, center: 700 })
+  assert.equal(Math.abs(center.lng), 180)
+  assert.ok(center.zoom >= 8)
+  const right = camera([place], 1400, 800, { width: 1000, center: 900 })
+  assert.ok(Math.abs(((place.lng - right.lng) / 360) * 256 * 2 ** right.zoom - 200) < 0.01)
+})
+
+test('overlap uses absolute instants even if local clocks disagree', () => {
+  const local = { ...a, time: '09:00', end_time: '11:15', end_timezone: 'Asia/Tokyo' }
+  assert.ok(blocksFor([local, b], day, 1).every((r) => !r.conflict))
+  const earlier = { ...b, timezone: 'Asia/Tokyo', end_timezone: 'Asia/Tokyo' }
+  assert.ok(blocksFor([a, earlier], day, 1).every((r) => r.conflict))
+})

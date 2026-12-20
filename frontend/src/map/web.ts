@@ -1,3 +1,4 @@
+import { camera, viewport } from './viewport'
 import { loadGoogleMaps, loadAmap, loadTencent } from './scriptLoaders'
 import { toProviderPoint } from './coordinates'
 import type { Provider } from '@/api/trips'
@@ -12,6 +13,30 @@ export interface Point {
 export interface Route {
   path: [number, number][]
   approx: boolean
+}
+function markerBody(pt: Point, selected: boolean, color: string, points: Point[]) {
+  const pin = document.createElement('div')
+  pin.textContent = String(pt.number)
+  pin.style.cssText =
+    'position:relative;background:' +
+    color +
+    ';width:31px;height:31px;color:white;text-align:center;line-height:28px;border:2px solid white;border-radius:50%;box-shadow:0 2px 8px #163a2666;font-size:14px;font-weight:bold'
+  if (selected) {
+    const tag = document.createElement('span')
+    tag.textContent = pt.title
+    tag.style.cssText =
+      'position:absolute;left:50%;transform:translateX(-50%);padding:0 9px;max-width:134px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:26px;font-size:12px;background:#175848f5;box-shadow:0 2px 8px #14372f25;border-radius:9px;pointer-events:none'
+    const below = points.some(
+      (other) => other.lat > pt.lat && other.lat - pt.lat < 0.01 && Math.abs(other.lng - pt.lng) < 0.01,
+    )
+    if (points.length > 1) {
+      if (points.every((other) => other.lng >= pt.lng)) tag.style.transform = 'translateX(-15%)'
+      else if (points.every((other) => other.lng <= pt.lng)) tag.style.transform = 'translateX(-85%)'
+    }
+    tag.style.top = below ? '36px' : '-35px'
+    pin.appendChild(tag)
+  }
+  return pin
 }
 export async function mountMap(
   element: HTMLElement,
@@ -97,12 +122,7 @@ export async function mountMap(
                 title: pt.title,
                 zIndex: selected ? 199 : 100 + i,
                 offset: new lib.Pixel(-16, -16),
-                content:
-                  '<div style="background:' +
-                  color +
-                  ';width:31px;height:31px;color:white;text-align:center;line-height:28px;border:2px solid white;border-radius:50%;box-shadow:0 2px 8px #163a2666;font-size:14px;font-weight:bold">' +
-                  label +
-                  '</div>',
+                content: markerBody(pt, selected, color, points),
               })
         if (p === 'google') marker.addListener('click', () => select(pt.id))
         else marker.on('click', () => select(pt.id))
@@ -111,6 +131,7 @@ export async function mountMap(
     }
     for (const line of lines) {
       const path = line.path.map(([a, b]) => pos(a, b))
+      if (path.length < 2) continue
       const color = line.approx ? '#938973' : '#167660'
       if (p === 'tencent') {
         objects.push(
@@ -139,20 +160,41 @@ export async function mountMap(
         )
     }
     if (!fit) return
-    if (positions.length === 1) {
-      map.setCenter(positions[0])
-      map.setZoom(13)
-    } else if (p === 'amap') map.setFitView(objects, false, [70, 55, 165, 55], 15)
+    const view = camera(
+      points,
+      div.clientWidth,
+      div.clientHeight,
+      viewport(element),
+      undefined,
+      p === 'amap',
+    )
+    const center = pos(view.lat, view.lng)
+    if (p === 'amap') map.setZoomAndCenter(view.zoom, center, true)
     else {
-      const bounds = new lib.LatLngBounds()
-      for (const point of positions) bounds.extend(point)
-      map.fitBounds(bounds, p === 'google' ? 65 : { padding: 65 })
+      map.setZoom(view.zoom)
+      map.setCenter(center)
     }
   }
   return {
     draw,
+    zoom(step: number) {
+      map.setZoom(map.getZoom() + (step > 1 ? 1 : -1))
+    },
     focus(pt: Point) {
-      map.setCenter(pos(pt.lat, pt.lng))
+      // Preserve the overview while the selected marker is visible.
+      if (p === 'amap') {
+        const px = map.lngLatToContainer(pos(pt.lat, pt.lng))
+        const safe = viewport(element)
+        if (
+          px &&
+          Math.abs(px.x - safe.center) < safe.width / 2 - 40 &&
+          px.y > 75 &&
+          px.y < div.clientHeight - 130
+        )
+          return
+      }
+      const view = camera([pt], div.clientWidth, div.clientHeight, viewport(element), map.getZoom())
+      map.setCenter(pos(view.lat, view.lng))
     },
     destroy() {
       clear()

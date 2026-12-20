@@ -194,11 +194,65 @@ def amap_route(origin_lat, origin_lng, destination_lat, destination_lng, travel_
     }
 
 
+def amap_transit(lat1, lng1, lat2, lng2, city, cityd):
+    a, b = wgs84_to_gcj02(lat1, lng1)
+    c, d = wgs84_to_gcj02(lat2, lng2)
+    if not city:
+        city = amap_text(
+            amap_request("geocode/regeo", dict(location=f"{b},{a}"))["regeocode"]["addressComponent"][
+                "citycode"
+            ]
+        )
+    data = amap_request(
+        "direction/transit/integrated",
+        dict(origin=f"{b:.6f},{a:.6f}", destination=f"{d:.6f},{c:.6f}", city=city, cityd=cityd or city),
+    )
+    route = data["route"]["transits"][0]
+    points = []
+    for part in route["segments"]:
+        walking = (part.get("walking") or {}).get("steps") or []
+        buses = (part.get("bus") or {}).get("buslines") or []
+        for step in [*walking, *buses[:1]]:
+            for pair in (step.get("polyline") or "").split(";"):
+                if "," in pair:
+                    lng, lat = map(float, pair.split(","))
+                    points.append([lat, lng])
+    if len(points) < 2:
+        raise ValueError("公交路线不可用")
+    return dict(
+        geometry=dedupe_geometry(points),
+        coord_system="gcj02",
+        duration_seconds=int(route["duration"]),
+        distance_meters=int(route["distance"]),
+    )
+
+
 def tencent_route(origin_lat, origin_lng, destination_lat, destination_lng, travel_mode):
-    if travel_mode not in ("walk", "drive"):
+    if travel_mode not in ("walk", "drive", "transit"):
         raise RuntimeError(f"Tencent route mode not supported: {travel_mode}")
     origin_gcj_lat, origin_gcj_lng = wgs84_to_gcj02(origin_lat, origin_lng)
     destination_gcj_lat, destination_gcj_lng = wgs84_to_gcj02(destination_lat, destination_lng)
+    if travel_mode == "transit":
+        result = tencent_request(
+            "direction/v1/transit/",
+            {
+                "from": f"{origin_gcj_lat},{origin_gcj_lng}",
+                "to": f"{destination_gcj_lat},{destination_gcj_lng}",
+            },
+        )
+        route = result["result"]["routes"][0]
+        points = []
+        for step in route["steps"]:
+            leg = step["lines"][0] if step.get("lines") else step
+            points.extend(decode_tencent_polyline(leg.get("polyline")))
+        if len(points) < 2:
+            raise ValueError("公交路线不可用")
+        return dict(
+            geometry=dedupe_geometry(points),
+            coord_system="gcj02",
+            duration_seconds=int(float(route["duration"]) * 60),
+            distance_meters=int(route["distance"]),
+        )
     result = tencent_request(
         f"direction/v1/{'walking' if travel_mode == 'walk' else 'driving'}/",
         {

@@ -9,7 +9,13 @@ import type { Point, Route } from '@/map/web'
 import type { sketch } from '@/map/sketch'
 import { mountMap } from '@/map/web'
 // #endif
-const props = defineProps<{ trip: TripDetail; items: Item[]; active: string; day: string }>()
+const props = defineProps<{
+  trip: TripDetail
+  items: Item[]
+  active: string
+  day: string
+  connections: Route[]
+}>()
 const emit = defineEmits<{ (e: 'select', id: string): void }>()
 const points = computed<Point[]>(() =>
   props.items.flatMap((item, i) =>
@@ -24,15 +30,16 @@ const points = computed<Point[]>(() =>
       })),
   ),
 )
-const lines = computed<Route[]>(() =>
-  props.items.flatMap((i) => {
+const lines = computed<Route[]>(() => [
+  ...props.connections,
+  ...props.items.flatMap((i) => {
     if (i.type !== 'transport') return []
     const real = i.routes.filter((r) => r.provider === props.trip.map_provider)
     if (real.length) return real.map((r) => ({ path: r.geometry, approx: r.approximate }))
     const path = points.value.filter((p) => p.id === i.id).map((p) => [p.lat, p.lng] as [number, number])
     return path.length > 1 ? [{ path, approx: true }] : []
   }),
-)
+])
 const provider = computed(() => props.trip.map_provider)
 const native = computed(() =>
   points.value.map((p, i) => {
@@ -49,8 +56,8 @@ const native = computed(() =>
         display: 'ALWAYS',
         padding: 5,
         borderRadius: 6,
-        color: '#164938',
-        bgColor: '#ffffff',
+        color: p.id === props.active ? '#ffffff' : '#164938',
+        bgColor: p.id === props.active ? '#b65333' : '#ffffff',
       },
     }
   }),
@@ -112,7 +119,7 @@ async function failed() {
     const { sketch } = await import('@/map/sketch')
     if (id !== epoch || !mounted.value) return
     drawing = sketch(document.getElementById(mapId)!, choose)
-    drawing.update(points.value, props.active, true)
+    reset()
     illustrated.value = true
   } catch {
     illustrated.value = false
@@ -121,7 +128,10 @@ async function failed() {
 function googleDisabled() {
   if (provider.value === 'google') failed()
 }
-zoom = (step) => drawing?.zoom(step)
+zoom = (step) => {
+  if (drawing) drawing.zoom(step)
+  else adapter?.zoom(step)
+}
 async function setup() {
   const id = ++epoch
   if (!mounted.value || !points.value.length) {
@@ -149,7 +159,10 @@ async function setup() {
     if (id === epoch) loading = false
   }
 }
-reset = () => adapter?.draw(points.value, lines.value, props.active, true)
+reset = () => {
+  adapter?.draw(points.value, lines.value, props.active, true)
+  drawing?.update(points.value, props.active, true, lines.value)
+}
 retry = () => {
   drawing?.destroy()
   drawing = undefined
@@ -165,9 +178,11 @@ onMounted(() => {
   if (frame && typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(() => {
       clearTimeout(resizeDelay)
-      if (adapter) resizeDelay = setTimeout(() => reset(), 180)
+      if (adapter || drawing) resizeDelay = setTimeout(() => reset(), 180)
     })
     observer.observe(frame)
+    const slot = frame.parentElement?.querySelector('.map-safe')
+    if (slot) observer.observe(slot)
   }
   setup()
 })
@@ -175,24 +190,21 @@ watch(provider, retry)
 watch(
   [points, lines, () => props.day],
   ([p, , d], [old, , before]) => {
-    if (drawing)
-      drawing.update(
-        p,
-        props.active,
-        d !== before ||
-          !old.length ||
-          p.length !== old.length ||
-          p.some((v, i) => v.lat !== old[i].lat || v.lng !== old[i].lng),
-      )
+    const fit =
+      d !== before ||
+      !old.length ||
+      p.length !== old.length ||
+      p.some((v, i) => v.lat !== old[i].lat || v.lng !== old[i].lng)
+    if (drawing) drawing.update(p, props.active, fit, lines.value)
     else if (!adapter && !loading && p.length && !old.length) setup()
-    else adapter?.draw(p, lines.value, props.active, d !== before || !old.length)
+    else adapter?.draw(p, lines.value, props.active, fit)
   },
   { flush: 'post' },
 )
 watch(
   () => props.active,
   (id) => {
-    drawing?.update(points.value, id, false)
+    drawing?.update(points.value, id, false, lines.value)
     adapter?.draw(points.value, lines.value, id, false)
     const pt = points.value.find((p) => p.id === id)
     if (pt) adapter?.focus(pt)
@@ -222,6 +234,7 @@ watch(
 <template>
   <view class="map-canvas">
     <!-- #ifdef H5 -->
+    <view class="map-safe" />
     <view
       :id="mapId"
       class="web-map"
@@ -271,10 +284,12 @@ watch(
       <text v-if="points.length && state">· {{ illustrated ? '非导航' : state }}</text>
       <text v-else-if="lines.some((x) => x.approx)">· 含估算线</text>
     </view>
-    <view v-if="illustrated && points.length" class="zoom">
+    <view v-if="(illustrated || !state) && !showNative && points.length" class="zoom">
       <button aria-label="放大" @tap="zoom(1.6)"><VoyageIcon name="plus" /></button>
       <button aria-label="缩小" @tap="zoom(0.625)"><VoyageIcon name="minus" /></button>
-      <button aria-label="显示全部点位" @tap="zoom(0)"><VoyageIcon name="locate-fixed" /></button>
+      <button v-if="illustrated" aria-label="显示全部点位" @tap="zoom(0)">
+        <VoyageIcon name="locate-fixed" />
+      </button>
     </view>
     <button
       v-if="points.length && !showNative"
@@ -400,5 +415,42 @@ watch(
 .current .dot {
   background: var(--rust);
   transform: scale(1.13);
+}
+
+.map-safe {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+@media (min-width: 921px) {
+  .map-canvas {
+    border-radius: 0;
+  }
+  .no-place {
+    padding-left: var(--west);
+    padding-right: var(--east);
+  }
+  .map-safe,
+  .diagram {
+    left: var(--west);
+    right: var(--east);
+    width: auto;
+  }
+  .map-tag {
+    left: calc(var(--west) + 16px);
+    border-radius: 24px;
+  }
+  .fit,
+  .zoom {
+    right: calc(var(--east) + 16px);
+    border-radius: 20px;
+  }
+  .map-tag,
+  .fit,
+  .zoom {
+    background: #ffffffdf;
+    backdrop-filter: blur(15px);
+    border: 1px solid white;
+  }
 }
 </style>

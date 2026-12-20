@@ -36,6 +36,7 @@ class Maps:
         bp.add_url_rule("/api/map-providers", "providers", self.providers)
         bp.add_url_rule("/api/geocode/search", "place_search", self.search)
         bp.add_url_rule("/api/geocode/reverse", "place_reverse", self.reverse)
+        bp.add_url_rule("/api/trips/<slug>/leg", "leg", self.leg)
         bp.add_url_rule("/api/trips/<slug>/routes", "routes", self.routes, methods=["POST"])
 
     def providers(self):
@@ -150,8 +151,56 @@ class Maps:
         except Exception:
             return jsonify(error="未能解析地址"), 503
 
-    def route(self, provider, coords, mode):
-        if mode not in ("walk", "car", "taxi", "drive"):
+    def leg(self, slug):
+        """Read-only transfer between the last and first stops of two saved items."""
+        mode = request.args.get("mode", "car")
+        if mode not in ("car", "walk", "transit"):
+            raise ValueError("无效的交通方式")
+        ids = (request.args.get("from"), request.args.get("to"))
+        if not all(ids) or ids[0] == ids[1]:
+            raise ValueError("请选择不同的起止安排")
+        rows = g.db.execute(
+            """SELECT DISTINCT ON (i.id) i.id,s.lat,s.lng,s.city FROM itinerary_items i
+            JOIN event_stops s ON s.item_id=i.id
+            WHERE i.trip_id=? AND i.id IN (?,?) AND i.deleted_at IS NULL
+            ORDER BY i.id, CASE WHEN i.id=? THEN -s.seq ELSE s.seq END""",
+            (g.trip["id"], *ids, ids[0]),
+        ).fetchall()
+        if len(rows) != 2:
+            return jsonify(error="找不到对应安排"), 404
+        stops = {r["id"]: r for r in rows}
+        coords = tuple(stops[i][k] for i in ids for k in ("lat", "lng"))
+        cities = tuple(stops[i]["city"] or "" for i in ids)
+        provider = g.trip["map_provider"]
+        if None in coords or (0, 0) in (coords[:2], coords[2:]):
+            return jsonify(error="请补充地点坐标"), 400
+        if not {
+            "amap": AMAP_WEB_SERVICE_KEY,
+            "tencent": TENCENT_MAP_SERVICE_KEY,
+            "google": GOOGLE_MAPS_API_KEY,
+        }.get(provider):
+            return jsonify(available=False)
+
+        def load():
+            result = self.route(provider, coords, mode, cities=cities)
+            if not result.get("duration_seconds"):
+                raise ValueError("缺少行程时长")
+            return dict(
+                available=True,
+                geometry=result["geometry"],
+                duration_s=result["duration_seconds"],
+                distance_m=result.get("distance_meters"),
+                provider=provider,
+            )
+
+        try:
+            key = ("leg-v1", provider, mode, coords, cities)
+            return jsonify(providers.cached_geocode(key, 1800, load))
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError, IndexError):
+            return jsonify(available=False)
+
+    def route(self, provider, coords, mode, *, cities=("", "")):
+        if mode not in ("walk", "car", "taxi", "drive", "transit"):
             raise ValueError("该交通方式使用示意路线")
         if provider not in self.enabled:
             raise ValueError("当前地图未启用")
@@ -167,7 +216,10 @@ class Maps:
             "amap": providers.amap_route,
             "tencent": providers.tencent_route,
         }[provider]
-        result = handler(*coords, "walk" if mode == "walk" else "drive")
+        if mode == "transit" and provider == "amap":
+            result = providers.amap_transit(*coords, *cities)
+        else:
+            result = handler(*coords, mode if mode in ("walk", "transit") else "drive")
         if result["coord_system"] == "gcj02":
             result["geometry"] = [gcj02_to_wgs84(*point) for point in result["geometry"]]
             result["coord_system"] = "wgs84"

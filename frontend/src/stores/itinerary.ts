@@ -6,6 +6,7 @@ import { cache } from './cache'
 import { tripsApi, type Item, type TripDetail } from '@/api/trips'
 import { clone, confirm, toast, message, home, itemType } from '@/utils/ui'
 import { compareItems, minutes, rebaseDraft } from './draft'
+import { clock, dayItems } from './calendar'
 import { ApiError } from '@/api/request'
 const uid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)
 export function editable(t: TripDetail) {
@@ -71,11 +72,14 @@ export function useItinerary() {
     ),
   )
   const visible = computed(() =>
-    items.value.filter((x) =>
-      date.value === 'later'
-        ? x.status === 'unscheduled'
-        : !date.value ||
-          (x.status !== 'unscheduled' && x.date <= date.value && (x.end_date || x.date) >= date.value),
+    dayItems(
+      items.value.filter((x) =>
+        date.value === 'later'
+          ? x.status === 'unscheduled'
+          : !date.value ||
+            (x.status !== 'unscheduled' && x.date <= date.value && (x.end_date || x.date) >= date.value),
+      ),
+      date.value,
     ),
   )
   const current = computed(() => items.value.find((i) => i.id === active.value))
@@ -137,7 +141,7 @@ export function useItinerary() {
   })
   watch(trip, async (t) => {
     if (!t) return
-    if (!date.value || (!days.value.includes(date.value) && date.value !== 'later'))
+    if (!asked || (date.value && !days.value.includes(date.value) && date.value !== 'later'))
       selectDay(t.start_date)
     if (!current.value) active.value = visible.value[0]?.id || ''
     if (asked) return
@@ -310,7 +314,7 @@ export function useItinerary() {
       saving.value = false
     }
   }
-  function add(type: string) {
+  function add(type: string, at?: number) {
     if (!editing.value || !trip.value || saving.value) return
     const t = trip.value,
       d = days.value.includes(date.value) ? date.value : t.start_date
@@ -330,6 +334,10 @@ export function useItinerary() {
       details: {},
       routes: [],
       expense: expenseFor(t, type, d),
+    }
+    if (at !== undefined) {
+      i.time = clock(at)
+      if (i.end_date === d) i.end_time = clock(Math.min(1439, at + 60))
     }
     if (type === 'transport') {
       i.stops.push({ name: '', address: '' })
