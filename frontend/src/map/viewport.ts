@@ -24,9 +24,10 @@ export function camera(
     east = Math.max(...xs),
     north = Math.max(...ys),
     south = Math.min(...ys)
+  const mobile = width <= 920
   const span = Math.min(
     Math.max(80, safe.width - 132) / (east - west),
-    Math.max(80, height - 256) / (north - south),
+    mobile ? Math.max(26, height - 176) / (north - south) : Math.max(80, height - 256) / (north - south),
   )
   const fit = Math.log2(span / 256)
   const zoom =
@@ -36,6 +37,6 @@ export function camera(
       : Math.max(1, Math.min(15, fractional ? Math.floor(fit * 10) / 10 : Math.floor(fit))))
   const world = 256 * 2 ** zoom
   const lng = wrap(origin + 360 * ((west + east) / 2 + (width / 2 - safe.center) / world))
-  const lat = Math.atan(Math.sinh(2 * Math.PI * ((north + south) / 2 - 30 / world))) / rad
+  const lat = Math.atan(Math.sinh(2 * Math.PI * ((north + south) / 2 - (mobile ? 0 : 30) / world))) / rad
   return { lat, lng, zoom }
 }

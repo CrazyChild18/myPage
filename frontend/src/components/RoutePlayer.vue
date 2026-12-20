@@ -75,7 +75,7 @@ onUnmounted(() => document.removeEventListener('visibilitychange', hide))
     <view class="track grow">
       <view class="fill" :style="{ width: ((index + 1) / stops.length) * 100 + '%' }" />
     </view>
-    <text class="small count">{{ index + 1 }} / {{ stops.length }}</text>
+    <text v-if="index >= 0" class="small count">{{ index + 1 }} / {{ stops.length }}</text>
     <button class="icon-btn" :disabled="index <= 0" aria-label="上一站" @tap="step(-1)">
       <VoyageIcon name="chevron-left" :size="16" />
     </button>
@@ -114,6 +114,25 @@ onUnmounted(() => document.removeEventListener('visibilitychange', hide))
   font-variant-numeric: tabular-nums;
   margin-left: 8px;
   font-size: 12px;
+}
+@media (max-width: 920px) {
+  .player {
+    margin: 0;
+    padding: 0;
+    gap: 2px;
+    border: none;
+  }
+  .track,
+  .player .icon-btn {
+    display: none;
+  }
+  .player button.flat {
+    padding: 0 3px;
+    font-size: 13px;
+  }
+  .count {
+    margin: 0 2px 0 6px;
+  }
 }
 @media (min-width: 921px) {
   .player {

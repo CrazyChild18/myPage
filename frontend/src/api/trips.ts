@@ -39,6 +39,7 @@ export interface Expense {
 }
 export type TravelMode = 'walk' | 'car' | 'transit'
 export interface Item {
+  parent_item_id?: string | null
   onward_mode?: TravelMode
   overlaps_with?: string
   photos?: Attachment[]

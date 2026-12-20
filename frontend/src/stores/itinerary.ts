@@ -47,7 +47,12 @@ export function changes(before: Item[], after: Item[]) {
         delete fields.expense
       if (item.sort_order === undefined) fields.sort_order = minutes(item.time)
       const { routes, id, ...body } = fields
-      commands.push({ op: prev ? 'update' : 'create', id: prev?.id, fields: body })
+      commands.push({
+        op: prev ? 'update' : 'create',
+        id: prev?.id,
+        client_id: prev ? undefined : id,
+        fields: body,
+      })
     }
     prior.delete(item.id)
   }
@@ -286,6 +291,7 @@ export function useItinerary(freeze: () => boolean = () => false) {
     if (!dirty.value || saving.value || !trip.value || conflict.value) return
     const bad = draft.value.find((x) => !x.title.trim())
     if (bad) {
+      date.value = bad.date || 'later'
       choose(bad.id, true)
       toast('请先填写名称')
       return
@@ -369,6 +375,9 @@ export function useItinerary(freeze: () => boolean = () => false) {
   }
   function remove() {
     if (!editing.value) return
+    for (const child of draft.value) {
+      if (child.parent_item_id === active.value) child.parent_item_id = null
+    }
     draft.value = draft.value.filter((i) => i.id !== active.value)
     active.value = visible.value[0]?.id || ''
     tab.value = 'timeline'

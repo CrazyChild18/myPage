@@ -674,6 +674,88 @@ class Workflows(unittest.TestCase):
                 any(s["approximate"] for s in self.bundle()["itinerary_items"][0]["routes"])
             )
 
+    def test_nested_batch_copy_and_detach(self):
+        parent = dict(**CREATE, client_id="local-park")
+        meal = dict(
+            op="create",
+            fields={
+                **FIELDS,
+                "title": "午饭",
+                "time": "10:00",
+                "end_time": "10:40",
+                "parent_item_id": "local-park",
+                "details": {"activity_subtype": "meal"},
+            },
+        )
+        child, group = self.save(meal, parent)["ids"]
+        items = self.bundle()["itinerary_items"]
+        self.assertFalse(any(i.get("overlaps_with") for i in items))
+        self.assertEqual(next(i for i in items if i["id"] == child)["parent_item_id"], group)
+        result = self.owner.post(self.path + "/copy", json=dict(start_date="2030-07-01"))
+        self.assertEqual(result.status_code, 201, result.json)
+        clone = self.owner.get("/api/trips/" + result.json["slug"] + "/bundle").json["itinerary_items"]
+        copied = next(r for r in clone if r["parent_item_id"])
+        self.assertIn(copied["parent_item_id"], {r["id"] for r in clone} - {group, child, copied["id"]})
+        self.save(dict(op="delete", id=group), status=400)
+        self.assertEqual(len(self.bundle()["itinerary_items"]), 2)
+        self.save(
+            dict(op="delete", id=group), dict(op="update", id=child, fields=dict(parent_item_id=None))
+        )
+        self.assertIsNone(self.bundle()["itinerary_items"][0]["parent_item_id"])
+
+    def test_time_containment_is_not_implicit_and_siblings_still_conflict(self):
+        group = self.save(CREATE)["ids"][0]
+        part = {**FIELDS, "time": "10:00", "end_time": "11:00"}
+        child = self.save(dict(op="create", fields=part))["ids"][0]
+        self.assertTrue(all(i.get("overlaps_with") for i in self.bundle()["itinerary_items"]))
+        sibling = self.save(
+            dict(op="update", id=child, fields=dict(parent_item_id=group)),
+            dict(op="create", fields={**part, "parent_item_id": group, "time": "10:45"}),
+        )["ids"][1]
+        items = {i["id"]: i for i in self.bundle()["itinerary_items"]}
+        self.assertNotIn("overlaps_with", items[group])
+        self.assertEqual(items[child]["overlaps_with"], sibling)
+        self.assertEqual(items[sibling]["overlaps_with"], child)
+        before = self.bundle()["revision"]
+        self.save(dict(op="update", id=group, fields=dict(end_time="10:15")), status=400)
+        self.save(dict(op="update", id=group, fields=dict(parent_item_id=child)), status=400)
+        self.assertEqual(self.bundle()["revision"], before)
+
+    def test_nested_times_use_instants_and_strict_duration(self):
+        parent = self.save(CREATE)["ids"][0]
+        # The summer visit in Zurich runs 16:00–18:30 in Tokyo.
+        part = {
+            **FIELDS,
+            "parent_item_id": parent,
+            "timezone": "Asia/Tokyo",
+            "time": "16:30",
+            "end_time": "17:00",
+        }
+        child = self.save(dict(op="create", fields=part))["ids"][0]
+        for values in (
+            dict(time="16:00", end_time="18:30"),
+            dict(time="15:59"),
+            dict(status="unscheduled"),
+        ):
+            self.save(dict(op="update", id=child, fields=values), status=400)
+        self.save(
+            dict(op="update", id=parent, fields=dict(details=dict(activity_subtype="meal"))), status=400
+        )
+        self.assertEqual(len(self.bundle()["itinerary_items"]), 2)
+
+    def test_bad_group_references_are_atomic(self):
+        alias = dict(**CREATE, client_id="local-trip")
+        self.save(alias, alias, status=400)
+        for target in ("local-trip", "not-in-this-trip", 123):
+            self.save(CREATE, dict(op="create", fields={**FIELDS, "parent_item_id": target}), status=400)
+        self.assertFalse(self.bundle()["itinerary_items"])
+        foreign = self.save(CREATE)["ids"][0]
+        self.path = self.create()
+        self.save(
+            dict(op="create", fields={**FIELDS, "parent_item_id": foreign, "time": "10:00"}), status=400
+        )
+        self.assertFalse(self.bundle()["itinerary_items"])
+
     def test_only_real_time_overlaps_are_reported(self):
         # Zurich 09:00–11:30 and Tokyo 16:30–17:00 overlap in June.
         tokyo = {**FIELDS, "timezone": "Asia/Tokyo", "time": "16:30", "end_time": "17:00"}

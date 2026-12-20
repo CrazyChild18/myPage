@@ -213,6 +213,7 @@ def copy_trip(slug):
         ensure_expense_defaults(db, new_trip_id)
         target = trip_row(db, new_slug)
         events.copy_items(db, source, target, date_shift)
+        events.validate_groups(db, target["id"])
         copied = summary(db, target)
     return jsonify(copied), 201
 
@@ -416,6 +417,7 @@ def configure_trip(slug):
                 if row[k]
             }
             events.save(db, updated, changed, row)
+        events.validate_groups(db, tid)
         db.execute(
             "UPDATE expenses SET spent_date=spent_date+? WHERE trip_id=? AND deleted_at IS NULL AND item_id IS NOT NULL",
             (shift.days, tid),
@@ -428,7 +430,7 @@ def configure_trip(slug):
     return jsonify(summary(db, updated))
 
 
-def change_event(db, trip, change):
+def change_event(db, trip, change, *, new_id=None):
     tid = trip["id"]
     action, iid = change["op"], change.get("id")
     previous = next(iter(events.read(db, tid, iid)), None) if iid else None
@@ -441,7 +443,7 @@ def change_event(db, trip, change):
     payload = change["fields"]
     if action == "create":
         previous = None
-    iid = events.save(db, trip, payload, previous)
+    iid = events.save(db, trip, payload, previous, new_id=new_id)
     row = events.read(db, tid, iid)[0]
     key = (
         "accommodation"
@@ -482,6 +484,7 @@ def save_itinerary(slug):
     if not isinstance(changes, list) or not 1 <= len(changes) <= 500:
         raise ValueError("请提交 1 至 500 项变更")
     ids = []
+    aliases = {}
     for change in changes:
         if (
             not isinstance(change, dict)
@@ -489,7 +492,28 @@ def save_itinerary(slug):
             or (change["op"] != "delete" and not isinstance(change.get("fields"), dict))
         ):
             raise ValueError("操作格式错误")
-        ids.append(change_event(g.db, g.trip, change))
+        alias = change.get("client_id")
+        if alias is not None:
+            if (
+                change["op"] != "create"
+                or not isinstance(alias, str)
+                or not alias.startswith("local-")
+                or not 6 < len(alias) <= 96
+                or alias in aliases
+            ):
+                raise ValueError("新安排的临时编号无效或重复")
+            aliases[alias] = "evt-" + uuid.uuid4().hex
+    # Aliases are batch-local. The deferred FK allows the child to be submitted first.
+    for change in changes:
+        fields = change.get("fields")
+        if isinstance(fields, dict):
+            parent = fields.get("parent_item_id")
+            if isinstance(parent, str) and parent.startswith("local-"):
+                if parent not in aliases:
+                    raise ValueError("找不到对应的新安排")
+                change = {**change, "fields": {**fields, "parent_item_id": aliases[parent]}}
+        ids.append(change_event(g.db, g.trip, change, new_id=aliases.get(change.get("client_id"))))
+    events.validate_groups(g.db, g.trip["id"])
     revision = trip_revision(g.db, g.trip["id"])
     if data.get("op_id"):
         g.db.execute(

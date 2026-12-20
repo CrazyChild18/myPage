@@ -48,11 +48,11 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     const safe = viewport(holder)
     scale = Math.min(
       Math.max(100, safe.width - 136) / (right - left || 0.0001),
-      Math.max(100, height - 255) / (bottom - top || 0.0001),
-      350000,
+      Math.max(width <= 920 ? 26 : 100, height - (width <= 920 ? 176 : 255)) / (bottom - top || 0.0001),
+      width <= 920 ? 1500000 : 350000,
     )
     x = safe.center - (scale * (left + right)) / 2
-    y = height / 2 - 32 - (scale * (top + bottom)) / 2
+    y = height / 2 - (width <= 920 ? 0 : 32) - (scale * (top + bottom)) / 2
   }
   function render() {
     if (!width || !height || !points.length) return
@@ -134,16 +134,18 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     const labels: { left: number; top: number; width: number }[] = []
     for (const pt of sorted.reverse()) {
       if (pt.x < 0 || pt.y < 0 || pt.x > width || pt.y > height) continue
+      if (width <= 920 && height < 270 && pt.id !== active) continue
       c.font = '600 12px system-ui,sans-serif'
       const text = pt.title.length > 14 ? pt.title.slice(0, 13) + '…' : pt.title
       const w = Math.ceil(c.measureText(text).width) + 18
       const left =
-          clamp(pt.x - w / 2 - safe.center + safe.width / 2, safe.width - w - 8) +
+          clamp(pt.x - w / 2 - safe.center + safe.width / 2, safe.width - w - (width <= 920 ? 54 : 8)) +
           4 +
           safe.center -
           safe.width / 2,
-        top = pt.y < 90 ? pt.y + 24 : pt.y - 50
+        top = pt.y < (width <= 920 ? 110 : 90) ? pt.y + 24 : pt.y - 50
       if (
+        (width <= 920 && (top < 55 || top > height - 76)) ||
         labels.some((r) => r.left < left + w && left < r.left + r.width && Math.abs(r.top - top) < 29) ||
         located.some((p) => p.y > top - 15 && p.y < top + 41 && p.x > left - 15 && p.x < left + w + 15)
       )
@@ -152,9 +154,9 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
       c.beginPath()
       if (c.roundRect) c.roundRect(left, top, w, 26, 7)
       else c.rect(left, top, w, 26)
-      c.fillStyle = '#fffffff2'
+      c.fillStyle = width <= 920 && pt.id === active ? '#155844' : '#fffffff2'
       c.fill()
-      c.fillStyle = '#204335'
+      c.fillStyle = width <= 920 && pt.id === active ? '#fff' : '#204335'
       c.fillText(text, left + w / 2, top + 13.5)
     }
   }
@@ -212,7 +214,7 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
           selected.y > height - 130
         ) {
           x += safe.center - selected.x
-          y += height / 2 - 32 - selected.y
+          y += height / 2 - (width <= 920 ? 0 : 32) - selected.y
         }
       }
       active = id

@@ -6,8 +6,20 @@ import { api, type Item, type TripDetail, type Stop } from '@/api/trips'
 import { itemType, labels, typeIcon, message, confirm } from '@/utils/ui'
 import VoyageIcon from './VoyageIcon.vue'
 import MoneyInput from './MoneyInput.vue'
+import { parentOptions } from '@/stores/calendar'
 import dayjs from 'dayjs'
-const props = defineProps<{ item: Item; trip: TripDetail; timed?: boolean }>()
+const props = defineProps<{ item: Item; items: Item[]; trip: TripDetail; timed?: boolean }>()
+const choices = computed(() => parentOptions(props.item, props.items))
+const parent = computed(() => props.items.find((i) => i.id === props.item.parent_item_id))
+const options = computed(() => [
+  '独立安排',
+  ...choices.value.map((i) => i.time + ' – ' + i.end_time + ' ' + (i.title || '未命名活动')),
+])
+const choice = computed(() => choices.value.findIndex((i) => i.id === props.item.parent_item_id) + 1)
+const hasChildren = computed(() => props.items.some((i) => i.parent_item_id === props.item.id))
+function assign(index: number) {
+  props.item.parent_item_id = choices.value[index - 1]?.id || null
+}
 const emit = defineEmits(['remove', 'move', 'reschedule'])
 const modes = ['walk', 'car', 'flight', 'train', 'high_speed_rail', 'bus', 'subway', 'ferry', 'other']
 const names = computed(() => modes.map((v) => labels[v]))
@@ -81,6 +93,7 @@ function unschedule() {
   item.end_date = ''
   item.time = ''
   item.end_time = ''
+  item.parent_item_id = null
   item.status = 'unscheduled'
   emit('reschedule')
 }
@@ -107,7 +120,16 @@ function time(v: string) {
   }
 }
 async function remove() {
-  if (await confirm('移除安排', '保存行程后，此项目和关联费用将一起移除。', '移除')) emit('remove')
+  if (
+    await confirm(
+      '移除安排',
+      hasChildren.value
+        ? '此项目和关联费用会移除，期间安排将保留并转为独立安排。'
+        : '保存行程后，此项目和关联费用将一起移除。',
+      '移除',
+    )
+  )
+    emit('remove')
 }
 function changeMode(i: number) {
   props.item.details.mode = modes[i]
@@ -202,7 +224,23 @@ function schedule() {
           </picker>
         </view>
       </view>
-      <button class="flat mini" @tap="unschedule">
+      <view v-if="choices.length || item.parent_item_id">
+        <text class="label">归属安排</text>
+        <picker :range="options" :value="choice" @change="assign(Number($event.detail.value))">
+          <view class="field spread">
+            <text class="truncate">{{ parent?.title || options[choice] }}</text>
+            <VoyageIcon name="chevron-down" :size="15" />
+          </view>
+        </picker>
+        <button v-if="item.parent_item_id && !choice" class="flat mini" @tap="assign(0)">
+          请核对时段 · 解除归属
+        </button>
+        <view v-else class="small">归入活动后，仅与同级安排计算交通和时间重叠。</view>
+      </view>
+      <view v-if="hasChildren" class="small">
+        期间安排的时间单独保存。缩短或改期前，请同步调整期间安排或解除归属。
+      </view>
+      <button v-if="!hasChildren" class="flat mini" @tap="unschedule">
         <VoyageIcon name="bookmark" :size="15" />
         移到待安排
       </button>

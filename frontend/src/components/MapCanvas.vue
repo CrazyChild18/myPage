@@ -15,6 +15,7 @@ const props = defineProps<{
   active: string
   day: string
   connections: Route[]
+  compact?: boolean
 }>()
 const emit = defineEmits<{ (e: 'select', id: string): void }>()
 const points = computed<Point[]>(() =>
@@ -284,7 +285,7 @@ watch(
       <text v-if="points.length && state">· {{ illustrated ? '非导航' : state }}</text>
       <text v-else-if="lines.some((x) => x.approx)">· 含估算线</text>
     </view>
-    <view v-if="(illustrated || !state) && !showNative && points.length" class="zoom">
+    <view v-if="!compact && (illustrated || !state) && !showNative && points.length" class="zoom">
       <button aria-label="放大" @tap="zoom(1.6)"><VoyageIcon name="plus" /></button>
       <button aria-label="缩小" @tap="zoom(0.625)"><VoyageIcon name="minus" /></button>
       <button v-if="illustrated" aria-label="显示全部点位" @tap="zoom(0)">
@@ -320,7 +321,7 @@ watch(
 }
 .native-map {
   width: 100%;
-  height: 600rpx;
+  height: 100%;
 }
 .map-tag,
 .fit,
@@ -451,6 +452,58 @@ watch(
     background: #ffffffdf;
     backdrop-filter: blur(15px);
     border: 1px solid white;
+  }
+}
+@media (max-width: 920px) {
+  .map-canvas {
+    border-radius: 0;
+  }
+  .map-tag {
+    top: auto;
+    bottom: 20px;
+    right: 12px;
+    left: auto;
+    padding: 0 6px;
+    border-radius: 6px;
+    white-space: nowrap;
+    font-size: 9px;
+    color: #49695d;
+    background: #ffffffbf;
+    gap: 3px;
+  }
+  .fit,
+  .zoom {
+    top: auto;
+    right: 12px;
+    bottom: 42px;
+    border-radius: 22px;
+  }
+  .zoom {
+    bottom: 84px;
+  }
+  .zoom button,
+  .fit {
+    height: 34px;
+    width: 34px;
+  }
+  .compass {
+    display: none;
+  }
+  .no-place {
+    padding: 48px 15px 22px;
+    gap: 4px;
+  }
+  .diagram {
+    top: 43px;
+    height: calc(100% - 92px);
+  }
+}
+@media (max-width: 920px) and (max-height: 750px) {
+  .zoom {
+    display: none;
+  }
+  .no-place .subhead {
+    font-size: 14px;
   }
 }
 </style>

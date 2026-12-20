@@ -6,11 +6,13 @@
 
 ## 一次选择联动三个地方
 
-参考 [Wanderlog](https://wanderlog.com/) 的地图与日程联动、[Tripsy](https://tripsy.app/) 的旅行资料组织方式，把用户已确认的出行流程收在时间轴、地图和详情里。桌面可同时看三栏，手机保留同一个选中项，切换视图后仍知道正在看哪一站。
+参考 [Wanderlog](https://wanderlog.com/) 的地图与日程联动、[Tripsy](https://tripsy.app/) 的旅行资料组织方式，把用户已确认的出行流程收在时间轴、地图和详情里。桌面可同时看三栏，手机将横向日历放在地图下方，用摘要展开选中项的大图和安排详情。
 
-<img src="screens/timeline.png" width="310" alt="手机宽度下的示例时间轴">
+<img src="screens/timeline.png" width="310" alt="手机横向日历中的园内午餐"> <img src="screens/visit.png" width="310" alt="游园详情中列出午餐和极地馆，再接到渔人码头">
 
-单日规划先回答「这一站能停多久、赶不赶得上下一站」。左侧用色条标时长，把交通和剩余时间放在两站之间，留白用来插入新安排。放大时间刻度看细节时，窄条仍提供全天位置。中间保留地图，两侧玻璃面板可单独收起，选点后在右侧查看大图和下一站。行程规划、费用、清单、附件共用一条导航，电脑放在顶部，手机放在底部。旅行助手始终可从右下角打开，收起安排详情时仍然可用。
+横向时间轴参考 [FullCalendar 的堆叠布局](https://fullcalendar.io/docs/eventMaxStack)，在有限高度中允许滚动更多行。活动关系借鉴 [RFC 5545 的 RELTYPE](https://www.rfc-editor.org/rfc/rfc5545#section-3.2.15) 与 [Nextcloud Tasks 的 related-to 实现](https://github.com/nextcloud/tasks/blob/main/src/models/task.js#L454-L461)，由子项指向上级。参考 [OpenProject 的手动调度](https://www.openproject.org/docs/user-guide/work-packages/set-change-dates/)，修改游园时间保留餐厅预约钟点。旅行场景额外检查预约仍落在游园时段内。
+
+桌面单日规划先回答「这一站能停多久、赶不赶得上下一站」。左侧用色条标时长，把交通和剩余时间放在两站之间，留白用来插入新安排。放大时间刻度看细节时，窄条仍提供全天位置。中间保留地图，两侧玻璃面板可单独收起，选点后在右侧查看大图和下一站。行程规划、费用、清单、附件共用一条导航，电脑放在顶部，手机放在底部。旅行助手始终可从右下角打开，收起安排详情时仍然可用。
 
 规划时先在草稿里改，退出有保留提示。两项安排撞时间时显示指向另一项的提示。出发前可以按「巡览」，让当天的地点按顺序依次高亮。使用者可以暂停或直接选下一站。没有真实路网数据时清楚标出示意用途。
 

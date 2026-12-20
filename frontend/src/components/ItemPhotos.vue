@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Attachment } from '@/api/trips'
-import { headers } from '@/api/request'
 import { useWriter } from '@/stores/trip'
 import { viewFile } from '@/utils/files'
-import { mediaUrl } from '@/utils/media'
+import { usePhotoSources } from '@/utils/media'
 import { confirm, toast } from '@/utils/ui'
 import VoyageIcon from './VoyageIcon.vue'
 
@@ -19,8 +18,7 @@ const emit = defineEmits(['add'])
 const write = useWriter()
 const index = ref(0)
 const current = computed(() => props.photos[index.value])
-const failed = ref<Record<string, boolean>>({})
-const temp = ref<Record<string, string>>({})
+const { failed, source, load } = usePhotoSources(() => props.photos)
 
 function showPhoto(id: string) {
   index.value = Math.max(
@@ -34,39 +32,6 @@ watch(
   (_, previous) => {
     showPhoto(previous[index.value]?.id)
   },
-)
-
-function source(file: Attachment) {
-  // #ifndef H5
-  if (file.url.startsWith('/uploads/')) return temp.value[file.id]
-  // #endif
-  return mediaUrl(file.url)
-}
-function load(file: Attachment) {
-  failed.value[file.id] = !file.url
-  // #ifndef H5
-  if (!file.url.startsWith('/uploads/')) return
-  uni.downloadFile({
-    url: mediaUrl(file.url),
-    header: headers(),
-    success: (r) => {
-      if (r.statusCode === 200) temp.value[file.id] = r.tempFilePath
-      else failed.value[file.id] = true
-    },
-    fail: () => {
-      failed.value[file.id] = true
-    },
-  })
-  // #endif
-}
-watch(
-  () => props.photos,
-  (photos) => {
-    for (const file of photos) {
-      if (!(file.id in failed.value)) load(file)
-    }
-  },
-  { immediate: true },
 )
 
 function preview(file: Attachment) {

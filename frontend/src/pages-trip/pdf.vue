@@ -7,6 +7,9 @@ import { back, labels, itemType } from '@/utils/ui'
 import { API_BASE } from '@/api/request'
 import VoyageIcon from '@/components/VoyageIcon.vue'
 const { trip, slug, error } = useTrip()
+const titles = computed(() =>
+  Object.fromEntries((trip.value?.itinerary_items || []).map((i) => [i.id, i.title])),
+)
 const sections = computed(() => {
   const items = trip.value?.itinerary_items || []
   return ['transport', 'lodging'].map((kind) => ({ kind, rows: items.filter((i) => i.type === kind) }))
@@ -93,6 +96,9 @@ function print() {
           <text>{{ labels[itemType(item)] }}</text>
           <view>
             {{ item.title }}
+            <view v-if="item.parent_item_id" class="small">
+              归属 · {{ titles[item.parent_item_id] }}
+            </view>
             <view class="small">{{ item.stops[0]?.address }}</view>
           </view>
         </view>

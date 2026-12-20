@@ -164,6 +164,30 @@ for title, begin, duration, city, zone, people, spots in [
         )
         for i, (name, lat, lng) in enumerate(spots)
     ]
+    if city == "大连":
+        # A long visit with two independent activities inside, followed by another destination.
+        for name, start, end, lat, lng, nested, kind in [
+            ("老虎滩海洋公园", "10:00", "15:00", 38.875, 121.675, False, "sightseeing"),
+            ("海景午餐", "11:30", "12:30", 38.872, 121.679, True, "meal"),
+            ("极地馆", "13:00", "14:30", 38.874, 121.681, True, "sightseeing"),
+            ("渔人码头", "15:30", "17:00", 38.87, 121.69, False, "sightseeing"),
+        ]:
+            changes.append(
+                dict(
+                    op="create",
+                    client_id="local-park" if start == "10:00" else None,
+                    fields=dict(
+                        title=name,
+                        type="activity",
+                        date=day(begin + 1),
+                        time=start,
+                        end_time=end,
+                        parent_item_id="local-park" if nested else None,
+                        details=dict(activity_subtype=kind),
+                        stops=[dict(name=name, lat=lat, lng=lng, city=city)],
+                    ),
+                )
+            )
     saved = write(t, "/itinerary", dict(changes=changes), "PUT")
     if city in ("大连", "京都"):
         index, filename, caption = (

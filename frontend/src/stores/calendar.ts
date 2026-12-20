@@ -99,10 +99,12 @@ export function blocksFor(items: Item[], day: string, scale: number) {
     })
     .filter((r) => r.end > r.start)
     .sort((a, b) => a.start - b.start)
-  let latest: (typeof spans)[number] | undefined
+  const groups = new Map<string, (typeof spans)[number]>()
   for (const span of spans) {
+    const key = span.row.item.parent_item_id || ''
+    const latest = groups.get(key)
     if (latest && latest.end > span.start) latest.row.conflict = span.row.conflict = true
-    if (!latest || span.end > latest.end) latest = span
+    if (!latest || span.end > latest.end) groups.set(key, span)
   }
   return rows
 }
@@ -144,9 +146,13 @@ export function dayLegs(items: Item[], day: string) {
   const stops = items.filter(
     (i) => i.status !== 'cancelled' && !(i.type === 'lodging' && i.date < day && i.end_date > day),
   )
-  return stops.slice(1).map((to, i) => {
-    const from = stops[i],
-      mode = from.onward_mode || 'car'
+  const previous = new Map<string, Item>()
+  return stops.flatMap((to) => {
+    const key = to.parent_item_id || ''
+    const from = previous.get(key)
+    previous.set(key, to)
+    if (!from) return []
+    const mode = from.onward_mode || 'car'
     const a = coord(from.stops[from.stops.length - 1]),
       b = coord(to.stops[0])
     const prev = interval(from, day),
@@ -164,7 +170,7 @@ export function dayLegs(items: Item[], day: string) {
     )
     const gap = Number.isFinite(start + finish) ? finish - start : next.start - prev.end
     const coords = a && b ? [a, b] : []
-    return { from: from.id, to: to.id, mode, coords, gap, guess: a && b ? estimate(a, b, mode) : null }
+    return [{ from: from.id, to: to.id, mode, coords, gap, guess: a && b ? estimate(a, b, mode) : null }]
   })
 }
 export function describeLeg(leg: ReturnType<typeof dayLegs>[number], result?: LegResult) {
@@ -194,3 +200,140 @@ export function describeLeg(leg: ReturnType<typeof dayLegs>[number], result?: Le
   }
 }
 export type Leg = ReturnType<typeof describeLeg>
+
+// Use the full interval, not a single day's clipped rendering. Suggestions are never saved automatically.
+export function parentOptions(item: Item, items: Item[]) {
+  if (item.type === 'lodging' || !item.time || !item.end_time) return []
+  const start = instant(item.date, item.time, item.timezone),
+    end = instant(item.end_date, item.end_time, item.end_timezone)
+  // Native engines without Intl can still compare local times within one common zone.
+  if (end < start) return []
+  return items.filter((p) => {
+    if (
+      p.id === item.id ||
+      p.type !== 'activity' ||
+      p.details?.activity_subtype === 'meal' ||
+      !p.time ||
+      !p.end_time ||
+      p.status === 'cancelled'
+    )
+      return false
+    if (
+      !Number.isFinite(start + end) &&
+      item.timezone === item.end_timezone &&
+      item.timezone === p.timezone &&
+      item.timezone === p.end_timezone
+    ) {
+      const a = p.date + p.time,
+        b = p.end_date + p.end_time,
+        c = item.date + item.time,
+        d = item.end_date + item.end_time
+      return a <= c && c <= d && c < b && d <= b && (a !== c || b !== d)
+    }
+    const from = instant(p.date, p.time, p.timezone),
+      to = instant(p.end_date, p.end_time, p.end_timezone)
+    return from <= start && end <= to && start < to && to - from > end - start
+  })
+}
+
+// Suggest a slot in the same local day. Keep the final choice in the editable draft.
+export function insideSlot(group: Item, items: Item[]) {
+  const begin = minute(group.time),
+    end = minute(group.end_time)
+  const desired = Math.min(60, Math.floor((end - begin) / 2))
+  const center = (begin + end) / 2
+  const spans = items
+    .filter(
+      (i) =>
+        i.parent_item_id === group.id &&
+        i.status !== 'cancelled' &&
+        i.timezone === group.timezone &&
+        i.end_timezone === group.timezone,
+    )
+    .map((i) => [minute(i.time), minute(i.end_time)])
+    .sort((a, b) => a[0] - b[0])
+  let cursor = begin
+  const slots = []
+  for (const [start, finish] of [...spans, [end, end]]) {
+    if (start > cursor) {
+      const duration = Math.min(desired, start - cursor)
+      const at = clamp(
+        begin + Math.round((center - duration / 2 - begin) / 15) * 15,
+        cursor,
+        start - duration,
+      )
+      slots.push({ at, duration })
+    }
+    cursor = Math.max(cursor, finish)
+  }
+  return slots.sort(
+    (a, b) =>
+      b.duration - a.duration ||
+      Math.abs(a.at + a.duration / 2 - center) - Math.abs(b.at + b.duration / 2 - center),
+  )[0]
+}
+
+export function railLayout(items: Item[], day: string, hourWidth: number) {
+  // Longer events starting at the same time sit above their shorter companions.
+  // Keep the original indexes for map markers and the tour.
+  const rows = items
+    .map((item, i) => ({ item, number: i + 1, ...interval(item, day) }))
+    .sort((a, b) => a.start - b.start || b.end - a.end)
+  const ends: number[] = []
+  const lanes = new Map<string, number>()
+  return rows.map((row) => {
+    const left = (row.start * hourWidth) / 60
+    const width = Math.max(44, ((row.end - row.start) * hourWidth) / 60 - 3)
+    // Another overlapping visit may have ended since the parent started.
+    // Keep this child below its own parent even when an earlier lane is now free.
+    const parentLane = lanes.get(row.item.parent_item_id || '') ?? -1
+    let lane = ends.findIndex((x, n) => n > parentLane && x <= left)
+    if (lane < 0) lane = ends.length
+    lanes.set(row.item.id, lane)
+    ends[lane] = left + width + 3
+    return { ...row, left, width, lane }
+  })
+}
+
+export function railLinks(rows: ReturnType<typeof railLayout>, legs: Leg[], hourWidth: number) {
+  const byId = new Map(rows.map((r) => [r.item.id, r]))
+  return legs.flatMap((leg) => {
+    const a = byId.get(leg.from),
+      b = byId.get(leg.to)
+    if (
+      !a ||
+      !b ||
+      a.lane !== b.lane ||
+      leg.gap <= 0 ||
+      leg.gap !== b.start - a.end ||
+      leg.duration === null
+    )
+      return []
+    const left = a.left + a.width + 2,
+      width = b.left - left - 2
+    if (
+      width < 27 ||
+      rows.some(
+        (r) => r !== a && r !== b && r.lane === a.lane && r.left + r.width > left && r.left < b.left,
+      )
+    )
+      return []
+    const at = a.end + leg.duration
+    const drive = Math.min(width, Math.max(28, (leg.duration * hourWidth) / 60))
+    const showGap =
+      width - drive >= 68 &&
+      leg.spare !== null &&
+      leg.spare > 0 &&
+      !rows.some((r) => r.item.status !== 'cancelled' && r.start < b.start && r.end > at)
+    return [
+      {
+        leg,
+        left,
+        lane: a.lane,
+        drive: showGap ? drive : width,
+        free: showGap ? width - drive : 0,
+        at,
+      },
+    ]
+  })
+}

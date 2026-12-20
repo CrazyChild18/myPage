@@ -37,7 +37,7 @@ flowchart LR
 | `itinerary_items` | 一次活动、一段交通或一次连续入住。跨日依然只有一个主记录 |
 | `event_stops` | 事件内按序号排列的地点。交通有起点、终点和可选经停，坐标可空 |
 | `placements` | 第几天、结束日和显示顺序。日期来自事件时间，待排允许为空 |
-| `activity_details`、`transport_details`、`lodging_details` | 类型细节。`journey_id` 与 `parent_item_id` 预留多段组合，当前无完整分组界面 |
+| `activity_details`、`transport_details`、`lodging_details` | 类型细节。`itinerary_items.parent_item_id` 指向所属活动，时间校验见 `events.validate_groups`。`journey_id` 继续预留多段交通 |
 | `event_routes` | 相邻站点的路线缓存，29 天后读时失效。估算标记 `approximate` |
 | `expenses`、`expense_categories`、`expense_buckets` | 唯一费用账本、每趟旅行分类、隐藏的其他消费桶。总价只聚合有效行的 `base_amount` |
 | `attachments` | 归属行程、事件或费用。数据库保存元数据和存储键，文件从鉴权后的 `/uploads/` 读取 |

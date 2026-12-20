@@ -57,7 +57,7 @@ def context(db, trip, role):
             item["expense"] = {
                 k: v for k, v in costs[item["id"]].items() if k in proposals.FIELDS["expense"]
             }
-        for k in ("routes", "revision", "parent_item_id", "journey_id"):
+        for k in ("routes", "revision", "journey_id"):
             item.pop(k, None)
         for k in ("booking_no", "seat"):
             item["details"].pop(k, None)
@@ -410,6 +410,7 @@ def apply(pid, slug=None):
         for c in changes[1:]:
             change_event(g.db, trip, c)
         undo = [{"entity": "trip", "id": trip["id"]}]
+    events.validate_groups(g.db, trip["id"])
     rev = trip_revision(g.db, trip["id"])
     g.db.execute("UPDATE assistant_messages SET state='applied' WHERE id=?", (pid,))
     g.db.execute(
@@ -459,6 +460,7 @@ def undo(slug, pid):
         return jsonify(error="有后续修改，无法撤销该操作"), 409
     for cmd in reversed(row["undo_data"]):
         proposals.restore(g.db, g.trip, cmd)
+    events.validate_groups(g.db, current_tid())
     g.db.execute("UPDATE assistant_messages SET state='undone' WHERE id=?", (pid,))
     g.db.execute("UPDATE assistant_audit SET undone_at=now() WHERE message_id=?", (pid,))
     return jsonify(revision=trip_revision(g.db, current_tid()))

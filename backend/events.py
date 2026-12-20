@@ -54,13 +54,36 @@ def mark_overlaps(rows):
         and r["ends_at"]
         and r["starts_at"] < r["ends_at"]
     ]
-    longest = None
+    groups = {}
     for event in sorted(candidates, key=lambda r: r["starts_at"]):
+        key = event.get("parent_item_id")
+        longest = groups.get(key)
         if longest and longest["ends_at"] > event["starts_at"]:
             longest.setdefault("overlaps_with", event["id"])
             event["overlaps_with"] = longest["id"]
         if not longest or longest["ends_at"] < event["ends_at"]:
-            longest = event
+            groups[key] = event
+
+
+def validate_groups(db, tid):
+    """Validate the final batch. Strictly shorter intervals also rule out all cycles."""
+    bad = db.execute(
+        """SELECT c.title FROM itinerary_items c
+        LEFT JOIN itinerary_items p ON p.trip_id=c.trip_id AND p.id=c.parent_item_id
+        LEFT JOIN activity_details a ON a.item_id=p.id
+        WHERE c.trip_id=? AND c.deleted_at IS NULL AND c.parent_item_id IS NOT NULL
+          AND (p.id IS NULL OR p.deleted_at IS NOT NULL OR p.type!='activity'
+            OR a.activity_subtype='meal' OR c.type='lodging'
+            OR p.starts_at IS NULL OR p.ends_at IS NULL
+            OR c.starts_at IS NULL OR c.ends_at IS NULL
+            OR c.starts_at < p.starts_at OR c.ends_at > p.ends_at
+            OR c.starts_at >= p.ends_at OR c.ends_at < c.starts_at
+            OR (c.starts_at=p.starts_at AND c.ends_at=p.ends_at))
+        LIMIT 1""",
+        (tid,),
+    ).fetchone()
+    if bad:
+        raise ValueError(f"请让「{bad['title']}」完整落在所属活动期间且用时更短，或解除归属")
 
 
 def read(db, tid, item_id=None, *, check_times=False):
@@ -185,6 +208,8 @@ def save(db, trip, raw, previous=None, *, new_id=None, legacy=False, restore=Fal
     if kind == "transport":
         details["mode"] = details.get("mode") or "other"
     iid = previous["id"] if previous else new_id or "evt-" + uuid4().hex
+    if data.get("parent_item_id") is not None and not isinstance(data["parent_item_id"], str):
+        raise ValueError("归属安排编号无效")
     fields = (
         title,
         str(data.get("description") or ""),

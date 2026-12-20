@@ -24,6 +24,20 @@
 | `GET T/leg?from=安排ID&to=安排ID&mode=car` | 查询出发安排最后一站至目标安排第一站的接驳。仅行程成员可读，查看者可用。缺省驾车 |
 | `POST T/routes` | 手动刷新交通，返回 updated、approximate、retained、missing 段数 |
 
+**活动归属**复用 schema v6 起的 `itinerary_items.parent_item_id`。整包每项返回直接上级的 ID 或 null。更新时省略保留，传 null 解除。可在创建命令顶层附带本批唯一的 `client_id`（前缀 `local-`，总长 7–96 字符）。同批的其他命令可在 `fields.parent_item_id` 引用该临时编号，也可直接写已有活动 ID。服务器先分配真实 ID，允许先提交子项，响应 `ids` 保持命令顺序。重试沿用原请求体和 `op_id`。
+
+```json
+{
+  "expected_revision": 123,
+  "changes": [
+    {"op":"create","client_id":"local-park","fields":{"title":"海洋公园","type":"activity","date":"2027-02-04","time":"10:00","end_time":"15:00"}},
+    {"op":"create","fields":{"title":"园内午餐","type":"activity","date":"2027-02-04","time":"11:30","end_time":"12:30","details":{"activity_subtype":"meal"},"parent_item_id":"local-park"}}
+  ]
+}
+```
+
+替换为实际版本和行程日期。同一事务结束前，`events.validate_groups` 按 UTC 时间点检查同一行程内未删除的非餐饮活动、完整包含和时长严格递减。后者排除自引用和环。待排、住宿、越界或等长归属返回 400 并回滚。删除上级时同批解除、改挂或删除其直接子项。客户端默认保留它们并解除归属。复制整趟时重映射 ID。助手可读取归属，提案暂不开放改挂，应用和撤销也会校验最终关系。
+
 **相邻安排交通**随出发安排保存。通过 `PUT T/itinerary` 的 `changes[].fields.onward_mode` 写入 `car`、`walk` 或 `transit`。未传沿用旧值，历史数据默认 `car`。修改时间导致顺序改变时，出发偏好随原安排保留，重新计算到新下一站的路线。交通事件内部各站之间的 `details.mode` 单独维护。
 
 `GET T/leg` 使用库内坐标与本行程服务商，不接受客户端提供的地图密钥或任意坐标。成功返回 `{available:true,provider,geometry,duration_s,distance_m}`。geometry 为 WGS84 的 `[纬度,经度]` 序列。相同服务商、方式、坐标、城市的成功结果在服务端缓存 30 分钟。查询不改变行程版本。未配置、无路线或上游暂不可用返回 `{available:false}`。同一安排、方式无效、坐标缺失返回 400，安排不属于本行程或不可见返回 404。

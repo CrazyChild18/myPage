@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, provide, nextTick, watch } from 'vue'
+import MobileCalendar from '@/components/MobileCalendar.vue'
 import DayCalendar from '@/components/DayCalendar.vue'
-import { clock, modeNames, modeIcons, modes, type Leg } from '@/stores/calendar'
+import { clock, minute, insideSlot, modeNames, modeIcons, modes, type Leg } from '@/stores/calendar'
 import { useLegs } from '@/stores/legs'
 import { writerKey } from '@/stores/trip'
 import { useFileUpload } from '@/utils/files'
@@ -10,7 +11,7 @@ import RoutePlayer from '@/components/RoutePlayer.vue'
 import dayjs from 'dayjs'
 import { useItinerary } from '@/stores/itinerary'
 import { labels, itemIcon, itemType, typeIcon, money, toast, confirm } from '@/utils/ui'
-import { onLoad } from '@dcloudio/uni-app'
+import { onLoad, onResize } from '@dcloudio/uni-app'
 import { initialSection, workspacePath, type Section } from '@/stores/sections'
 import TripNavigation from '@/components/TripNavigation.vue'
 import Expenses from '@/components/Expenses.vue'
@@ -123,8 +124,23 @@ function fromMap(id: string) {
   rightClosed.value = false
   choose(id)
 }
-function createAt(at?: number) {
+const addingInside = ref('')
+const canNest = computed(() => {
+  const item = current.value
+  return (
+    canEdit.value &&
+    item &&
+    itemType(item) === 'activity' &&
+    item.status !== 'cancelled' &&
+    item.date &&
+    item.date === item.end_date &&
+    item.timezone === item.end_timezone &&
+    minute(item.end_time) - minute(item.time) > 1
+  )
+})
+function createAt(at?: number, inside = '') {
   if (!canEdit.value || saving.value || uploading.value || busy.value) return
+  addingInside.value = inside
   slotTime.value = at
   addMenu.value = true
 }
@@ -141,7 +157,48 @@ function addPhoto() {
 }
 const drag = ref(''),
   addMenu = ref(false)
-const tabs = ['timeline', 'map', 'detail']
+const windowInfo = uni.getWindowInfo()
+const width = ref(windowInfo.windowWidth)
+const height = ref(windowInfo.windowHeight)
+onResize(({ size }) => {
+  width.value = size?.windowWidth ?? uni.getWindowInfo().windowWidth
+  height.value = size?.windowHeight ?? uni.getWindowInfo().windowHeight
+})
+const phone = computed(() => width.value <= 920)
+const parent = computed(() => items.value.find((i) => i.id === current.value?.parent_item_id))
+const children = computed(() =>
+  active.value ? items.value.filter((i) => i.parent_item_id === active.value) : [],
+)
+function openDay(day: string) {
+  selectDay(day)
+  tab.value = 'timeline'
+}
+function expand() {
+  if (current.value) tab.value = 'detail'
+}
+function toggleSheet() {
+  if (tab.value === 'detail') tab.value = 'timeline'
+  else expand()
+}
+let origin = 0,
+  movedAt = 0
+function touchSheet(e: any) {
+  origin = e.touches[0]?.clientY
+}
+function releaseSheet(e: any) {
+  const distance = e.changedTouches[0]?.clientY - origin
+  if (Math.abs(distance) < 16) return
+  movedAt = Date.now()
+  if (distance > 0) tab.value = 'timeline'
+  else expand()
+}
+function tapSheet() {
+  if (Date.now() - movedAt > 300) toggleSheet()
+}
+watch(editing, (v) => {
+  if (!v && phone.value) tab.value = 'timeline'
+})
+
 const dateLabel = (d: string) => (d ? dayjs(d).format('M月D日') : '日期待定')
 const dayIndex = computed(() => days.value.indexOf(date.value) + 1)
 const hasLater = computed(() => editing.value || items.value.some((i) => i.status === 'unscheduled'))
@@ -176,7 +233,7 @@ const dayOptions = computed(() => [
   ...(hasLater.value ? ['待安排'] : []),
 ])
 function selected(i: number) {
-  selectDay(i === 0 ? '' : days.value[i - 1] || 'later')
+  openDay(i === 0 ? '' : days.value[i - 1] || 'later')
 }
 function switchSection(next: Section, filter = '') {
   if (next === 'plan') planMounted.value = true
@@ -234,9 +291,24 @@ async function routes() {
 }
 function addOne(k: string) {
   addMenu.value = false
+  const group = items.value.find((i) => i.id === addingInside.value)
+  if (addingInside.value && (!group || group.id !== active.value || !canNest.value)) return
+  const slot = group && insideSlot(group, items.value)
+  if (group && !slot) return toast('活动期间已排满，可在编辑中手动指定归属')
   if (!editing.value) start()
+  if (!editing.value) return
   rightClosed.value = false
-  add(k, slotTime.value)
+  if (group && slot) {
+    const { at, duration } = slot
+    selectDay(group.date)
+    add(k, at)
+    if (current.value?.id.startsWith('local-')) {
+      current.value.parent_item_id = group.id
+      current.value.end_time = clock(at + duration)
+      current.value.timezone = group.timezone
+      current.value.end_timezone = group.end_timezone
+    }
+  } else add(k, slotTime.value)
   slotTime.value = undefined
 }
 function shift(n: number) {
@@ -315,16 +387,6 @@ function dropItem(i: number) {
       class="workspace"
       :class="{ editing, saving }"
     >
-      <view class="mobile segments switch">
-        <button
-          v-for="(name, i) in ['时间轴', '地图', editing ? '编辑' : '安排']"
-          :key="i"
-          :class="{ chosen: tab === tabs[i] }"
-          @tap="tab = tabs[i]"
-        >
-          {{ name }}
-        </button>
-      </view>
       <view
         class="panels"
         :class="[
@@ -346,8 +408,45 @@ function dropItem(i: number) {
         >
           <VoyageIcon :name="rightClosed ? 'chevron-left' : 'chevron-right'" :size="17" />
         </button>
+        <template v-if="phone">
+          <view class="date-bar">
+            <scroll-view
+              class="date-scroll"
+              scroll-x
+              :scroll-into-view="dayIndex ? 'mobile-day-' + Math.max(1, dayIndex - 1) : ''"
+            >
+              <button
+                v-for="(d, i) in days"
+                :key="d"
+                :id="'mobile-day-' + (i + 1)"
+                :class="{ active: date === d }"
+                @tap="openDay(d)"
+              >
+                D{{ i + 1 }} · {{ dateLabel(d) }}
+              </button>
+            </scroll-view>
+            <picker
+              :range="dayOptions"
+              :value="date === 'later' ? dayOptions.length - 1 : dayIndex"
+              @change="selected(Number($event.detail.value))"
+            >
+              <button class="date-pick" aria-label="选择日期或全部安排">
+                <VoyageIcon name="calendar-days" :size="17" />
+              </button>
+            </picker>
+          </view>
+          <button
+            class="grip"
+            :aria-label="tab === 'detail' ? '收起面板' : '展开安排详情'"
+            @touchstart="touchSheet"
+            @touchend="releaseSheet"
+            @tap="tapSheet"
+          >
+            <view />
+          </button>
+        </template>
         <view class="block timeline panel" :class="{ daily: calendarDay }">
-          <view class="spread panel-head">
+          <view v-if="!phone" class="spread panel-head">
             <picker
               :range="dayOptions"
               :value="dayIndex"
@@ -377,7 +476,12 @@ function dropItem(i: number) {
               </button>
             </view>
           </view>
-          <scroll-view scroll-x class="strip" :scroll-into-view="dayIndex ? 'day-' + dayIndex : ''">
+          <scroll-view
+            v-if="!phone"
+            scroll-x
+            class="strip"
+            :scroll-into-view="dayIndex ? 'day-' + dayIndex : ''"
+          >
             <button :class="{ active: !date }" @tap="selectDay('')">全部</button>
             <button
               v-for="(d, i) in days"
@@ -392,8 +496,26 @@ function dropItem(i: number) {
               待排
             </button>
           </scroll-view>
+          <MobileCalendar
+            v-if="phone && calendarDay"
+            :day="date"
+            :day-index="dayIndex"
+            :shown="tab === 'timeline' && section === 'plan'"
+            :width="width"
+            :short="height < 740"
+            :items="visible"
+            :active="active"
+            :legs="legs"
+            :can-edit="canEdit"
+            :parent="parent"
+            :inside="children.length"
+            @pick="fromMap"
+            @expand="expand"
+            @leg="changeLeg"
+            @add="createAt"
+          />
           <DayCalendar
-            v-if="calendarDay"
+            v-else-if="calendarDay"
             :day="date"
             :items="visible"
             :active="active"
@@ -413,7 +535,7 @@ function dropItem(i: number) {
               <text class="bold">
                 {{ date === 'later' ? '灵感' : date ? '当天安排' : '行程概览' }} · {{ visible.length }}
               </text>
-              <button class="flat mini" v-if="editing" @tap="createAt()">
+              <button class="flat mini" v-if="editing && !phone" @tap="createAt()">
                 <VoyageIcon name="plus" :size="15" />
                 添加安排
               </button>
@@ -489,6 +611,7 @@ function dropItem(i: number) {
         </view>
         <view class="panel map-area">
           <MapCanvas
+            :compact="phone && tab === 'detail'"
             :trip="trip"
             :items="visible"
             :active="active"
@@ -529,6 +652,7 @@ function dropItem(i: number) {
               <template v-if="editing">
                 <Editor
                   :timed="calendarDay"
+                  :items="items"
                   v-if="current"
                   :key="current.id"
                   :item="current"
@@ -544,7 +668,7 @@ function dropItem(i: number) {
                 </button>
               </template>
               <template v-else>
-                <view class="spread">
+                <view v-if="!phone" class="spread">
                   <text class="subhead">安排详情</text>
                   <text class="small">
                     {{ title
@@ -552,7 +676,7 @@ function dropItem(i: number) {
                   </text>
                 </view>
                 <view v-if="current" class="flex-col fact">
-                  <view class="row">
+                  <view v-if="!phone || !current.photos?.length" class="row">
                     <view :class="['tag line', itemType(current)]">
                       <VoyageIcon :name="itemIcon(current)" :size="14" />
                       {{ labels[itemType(current)] }}
@@ -571,7 +695,18 @@ function dropItem(i: number) {
                       {{ uploading ? '上传中…' : '添加展示图' }}
                     </button>
                   </view>
-                  <view class="heading break">{{ current.title }}</view>
+                  <view class="spread wrap">
+                    <view class="heading break">{{ current.title }}</view>
+                    <button
+                      v-if="canNest"
+                      class="flat mini add-child"
+                      :disabled="busy || uploading"
+                      @tap="createAt(undefined, current.id)"
+                    >
+                      <VoyageIcon name="plus" :size="15" />
+                      添加期间安排
+                    </button>
+                  </view>
                   <ItemPhotos
                     v-if="current.photos?.length"
                     ref="gallery"
@@ -597,6 +732,23 @@ function dropItem(i: number) {
                         current.timezone !== current.end_timezone ? ' → ' + current.end_timezone : ''
                       }}
                     </view>
+                  </view>
+                  <button v-if="parent" class="nested" @tap="jumpTo(parent)">
+                    <VoyageIcon name="chevron-up" :size="15" />
+                    <text class="truncate">归属 · {{ parent.title }}</text>
+                  </button>
+                  <view v-if="children.length" class="nested-list">
+                    <text class="small">期间安排 · {{ children.length }}</text>
+                    <button
+                      v-for="child in children"
+                      :key="child.id"
+                      class="nested"
+                      @tap="jumpTo(child)"
+                    >
+                      <VoyageIcon :name="itemIcon(child)" :size="15" />
+                      <text class="truncate grow">{{ child.time }} · {{ child.title }}</text>
+                      <VoyageIcon name="chevron-right" :size="15" />
+                    </button>
                   </view>
                   <button v-if="overlap" class="overlap" @tap="jumpTo(overlap)">
                     <VoyageIcon name="triangle-alert" :size="16" />
@@ -656,23 +808,50 @@ function dropItem(i: number) {
               </view>
             </view>
           </scroll-view>
-          <view v-if="!editing && current && canEdit" class="detail-actions">
+          <view v-if="!phone && !editing && current && canEdit" class="detail-actions">
             <button class="tinted grow" :disabled="busy || uploading" @tap="start">
               <VoyageIcon name="pencil" :size="16" />
               编辑此安排
             </button>
           </view>
         </view>
+        <view v-if="phone" class="mobile-actions">
+          <button v-if="current || tab === 'detail'" class="flat" @tap="toggleSheet">
+            <VoyageIcon :name="tab === 'detail' ? 'chevron-down' : 'chevron-up'" :size="15" />
+            {{ tab === 'detail' ? '收起详情' : editing ? '编辑安排' : '安排详情' }}
+          </button>
+          <view class="grow" />
+          <button
+            v-if="canEdit && !editing && tab === 'detail' && current"
+            class="tinted"
+            @tap="editSelected"
+          >
+            <VoyageIcon name="pencil" :size="15" />
+            编辑此安排
+          </button>
+          <button v-else-if="canEdit" class="tinted" @tap="createAt()">
+            <VoyageIcon name="plus" :size="15" />
+            添加安排
+          </button>
+        </view>
       </view>
     </view>
     <Modal
       v-if="addMenu"
-      :title="slotTime === undefined ? '添加安排' : clock(slotTime) + ' 添加安排'"
+      :title="
+        addingInside
+          ? '添加期间安排'
+          : slotTime === undefined
+            ? '添加安排'
+            : clock(slotTime) + ' 添加安排'
+      "
       @close="addMenu = false"
     >
       <view class="cols">
         <button
-          v-for="k in ['activity', 'meal', 'transport', 'lodging']"
+          v-for="k in addingInside
+            ? ['activity', 'meal', 'transport']
+            : ['activity', 'meal', 'transport', 'lodging']"
           :key="k"
           class="tinted"
           @tap="addOne(k)"
@@ -1058,68 +1237,182 @@ function dropItem(i: number) {
     padding: 16px 14px;
   }
 }
+.add-child {
+  padding: 0 3px;
+  height: 30px;
+}
+.nested {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 0 10px;
+  color: var(--teal);
+  background: #ecf6f1;
+  font-size: 13px;
+}
+.nested-list button {
+  margin-top: 5px;
+}
 @media (max-width: 920px) {
-  .placard {
-    bottom: 30px;
-    width: calc(100% - 26px);
-    padding: 11px 13px;
-  }
   .trip-shell {
     --trip-bottom: calc(62px + env(safe-area-inset-bottom, 0px));
   }
   .resources {
     padding: 16px 0 calc(var(--trip-bottom) + 84px);
   }
-  .desktop {
+  .desktop,
+  .placard-title,
+  .placard.inactive,
+  .panels:not(.show-detail) .detail,
+  .show-detail .timeline {
     display: none !important;
   }
+  .workspace {
+    padding-bottom: var(--trip-bottom);
+  }
   .panels {
-    display: block;
-    height: auto;
-    padding: 12px 14px calc(var(--trip-bottom) + 84px);
-    min-height: 0;
-  }
-  .panel {
-    height: auto;
-  }
-  .switch {
     display: flex;
-    margin: 12px 14px 0;
+    flex-direction: column;
+    height: calc(100vh - var(--trip-top) - var(--trip-bottom));
+    height: calc(100dvh - var(--trip-top) - var(--trip-bottom));
+    min-height: 490px;
+    background: white;
   }
-  .panels:not(.show-map) .map-area {
-    position: absolute;
-    visibility: hidden;
-    left: 14px;
-    right: 14px;
-    top: 150px;
-    pointer-events: none;
-  }
-  .panels:not(.show-detail) .detail,
-  .panels:not(.show-timeline) .timeline {
-    display: none;
-  }
-  .single-day.show-timeline {
-    padding-bottom: calc(var(--trip-bottom) + 8px);
-  }
-  .timeline.daily {
-    height: calc(100vh - var(--trip-top) - var(--trip-bottom) - 74px);
-    min-height: 282px;
-  }
-  .body {
-    height: auto;
+  .panel.block {
     flex: none;
+    height: auto;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
   }
   .map-area {
-    height: calc(100vh - var(--trip-top) - var(--trip-bottom) - 136px);
-    min-height: 305px;
-  }
-  .detail-scroll {
+    order: -2;
+    flex: 1;
+    min-height: 156px;
     height: auto;
+    border-radius: 0 0 18px 18px;
+  }
+  .placard {
+    left: 12px;
+    bottom: 32px;
+    width: auto;
+    transform: none;
+    padding: 0 10px;
+    border-radius: 22px;
+    background: #ffffffed;
+    backdrop-filter: blur(12px);
+  }
+  .date-bar {
+    position: absolute;
+    top: 11px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #ffffffed;
+    backdrop-filter: blur(18px);
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    width: calc(100% - 26px);
+    max-width: 510px;
+    padding: 4px;
+    border-radius: 26px;
+    box-shadow: 0 3px 15px #12332c16;
+  }
+  .date-scroll {
+    width: 0;
+    flex: 1;
+    white-space: nowrap;
+  }
+  .date-bar button {
+    padding: 0 10px;
+    border-radius: 20px;
+    font-size: 13px;
+    height: 34px;
+    color: #375c50;
+    min-width: 33.33%;
+  }
+  .date-bar button.active {
+    background: var(--teal);
+    color: white;
+  }
+  .date-bar .date-pick {
+    width: 37px;
+    height: 27px;
+    border-left: 1px solid #dce6e1;
+    border-radius: 0;
+  }
+  .grip {
+    order: -1;
+    width: 100%;
+    height: 21px;
+    padding: 0;
+    z-index: 4;
+    margin-top: 0;
+    border-radius: 24px 24px 0 0;
+    background: #fff;
+    touch-action: none;
+  }
+  .grip view {
+    height: 4px;
+    width: 40px;
+    border-radius: 5px;
+    background: #bdcdc6;
+  }
+  .body {
+    height: 28vh;
     flex: none;
   }
-  .detail-actions {
-    border: 0;
-    padding: 0 14px 18px;
+  .panel.detail {
+    height: min(49vh, 440px);
+    flex-shrink: 1;
+  }
+  .editing .detail {
+    height: 60vh;
+  }
+  .detail-in,
+  .editing .detail-in {
+    padding: 4px 17px 14px;
+  }
+  .fact {
+    padding-top: 0;
+    gap: 10px;
+  }
+  .fact .heading {
+    font-size: 20px;
+  }
+  .next-stop {
+    background: #eef5f1;
+  }
+  .mobile-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    padding: 0 76px 0 13px;
+    gap: 4px;
+    height: 72px;
+  }
+  .mobile-actions button {
+    height: 38px;
+    border-radius: 21px;
+    padding: 0 12px;
+    font-size: 13px;
+    gap: 4px;
+  }
+  .mobile-actions .flat {
+    padding: 0 4px;
+  }
+}
+@media (max-width: 365px) {
+  .date-bar button {
+    padding: 0 7px;
+    font-size: 12px;
+  }
+  .mobile-actions {
+    padding: 0 70px 0 9px;
+  }
+  .mobile-actions button {
+    padding: 0 9px;
+    font-size: 12px;
   }
 }
 </style>

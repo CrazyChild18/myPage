@@ -2,6 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   blocksFor,
+  railLayout,
+  railLinks,
+  parentOptions,
+  insideSlot,
   dayItems,
   dayLegs,
   describeLeg,
@@ -108,4 +112,94 @@ test('overlap uses absolute instants even if local clocks disagree', () => {
   assert.ok(blocksFor([local, b], day, 1).every((r) => !r.conflict))
   const earlier = { ...b, timezone: 'Asia/Tokyo', end_timezone: 'Asia/Tokyo' }
   assert.ok(blocksFor([a, earlier], day, 1).every((r) => r.conflict))
+})
+
+test('nested stops stack below the long visit while retaining map indexes and sibling routing', () => {
+  const park = { ...a, id: 'park', end_time: '14:00' }
+  const meal = { ...a, id: 'meal', parent_item_id: park.id }
+  const ride = { ...b, parent_item_id: park.id }
+  const hotel = { ...a, id: 'hotel', time: '14:30', end_time: '15:00' }
+  const list = [meal, park, ride, hotel]
+  const rows = railLayout(list, day, 100)
+  assert.deepEqual(
+    rows.map((x) => [x.number, x.lane]),
+    [
+      [2, 0],
+      [1, 1],
+      [3, 1],
+      [4, 0],
+    ],
+  )
+  assert.deepEqual(
+    dayLegs(list, day).map((x) => [x.from, x.to, x.gap]),
+    [
+      ['meal', 'B', 30],
+      ['park', 'hotel', 30],
+    ],
+  )
+  assert.ok(blocksFor(list, day, 1).every((r) => !r.conflict))
+  assert.deepEqual(parentOptions(meal, list), [park])
+  assert.deepEqual(parentOptions(park, list), [])
+  assert.deepEqual(parentOptions({ ...meal, end_time: '14:10' }, list), [])
+})
+test('short events stay tappable and a third overlapping event has a separate lane', () => {
+  const items = [
+    a,
+    { ...a, id: 'M', time: '09:01', end_time: '09:05' },
+    { ...a, id: 'N', time: '09:06', end_time: '09:08' },
+  ]
+  const rows = railLayout(items, day, 100)
+  assert.deepEqual(
+    rows.map((x) => x.lane),
+    [0, 1, 2],
+  )
+  assert.ok(rows.every((x) => x.width >= 44))
+  assert.equal(
+    railLinks(
+      rows,
+      dayLegs(items, day).map((l) => describeLeg(l)),
+      100,
+    ).length,
+    0,
+  )
+})
+test('horizontal free time subtracts the leg and excludes occupied periods', () => {
+  const list = [a, { ...b, time: '12:00', end_time: '13:00' }]
+  const legs = dayLegs(list, day).map((l) => describeLeg(l, { available: true, duration_s: 600 }))
+  const [link] = railLinks(railLayout(list, day, 100), legs, 100)
+  assert.equal(link.at, 640)
+  assert.ok(link.free > 0)
+  const occupied = railLayout([...list, { ...a, id: 'p', time: '10:45', end_time: '11:05' }], day, 100)
+  assert.equal(railLinks(occupied, legs, 100).length, 0)
+})
+
+test('inside slot finds unused time and respects a fully occupied visit', () => {
+  const group = { ...a, end_time: '13:00' }
+  const lunch = { ...b, parent_item_id: 'A', time: '10:00', end_time: '12:00' }
+  const first = insideSlot(group, [lunch])
+  assert.ok(first.at + first.duration <= 600 || first.at >= 720)
+  assert.equal(first.duration, 60)
+  assert.equal(
+    insideSlot(group, [
+      lunch,
+      { ...lunch, time: '09:00', end_time: '11:00' },
+      { ...lunch, time: '12:00', end_time: '13:00' },
+    ]),
+    undefined,
+  )
+})
+
+test('nested blocks remain below the visit when a prior lane becomes free', () => {
+  const outside = { ...a, time: '09:00', end_time: '10:30' }
+  const visit = { ...a, id: 'visit', time: '10:00', end_time: '14:00' }
+  const child = { ...b, parent_item_id: 'visit' }
+  const rows = railLayout([outside, visit, child], day, 100)
+  assert.deepEqual(
+    rows.map((r) => r.lane),
+    [0, 1, 2],
+  )
+  assert.deepEqual(
+    blocksFor([outside, visit, child], day, 1).map((r) => r.conflict),
+    [true, true, false],
+  )
 })
