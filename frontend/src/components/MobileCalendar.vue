@@ -53,11 +53,9 @@ const summary = computed(() => {
     : minutes
       ? minutes + ' 分钟'
       : clock(row.start)
-  if (row.item.overlaps_with) return time + ' · 与其他安排时间重叠'
   if (props.parent) return time + ' · ' + props.parent.title + '期间'
   if (props.inside) return time + ' · 期间另有 ' + props.inside + ' 项安排'
-  if (leg?.status === 'conflict') return time + ' · ' + leg.note
-  if (leg) return time + ' · ' + leg.label + ' · ' + leg.note
+  if (leg) return time + ' · ' + leg.description
   return time + ' · ' + labels[itemType(row.item)]
 })
 const left = ref(0),
@@ -85,13 +83,14 @@ watch(
     () => props.day,
     () => props.width,
     visibleRows,
+    count,
     scale,
     () => props.active,
     () => selected.value?.left,
     () => selected.value?.lane,
   ],
   locate,
-  { immediate: true },
+  { immediate: true, flush: 'post' },
 )
 let ignoreUntil = 0
 function pick(id: string) {
@@ -245,7 +244,7 @@ onUnmounted(() => cleanup())
       </view>
       <view class="grow">
         <view class="truncate bold">{{ current.title || '未命名安排' }}</view>
-        <view class="truncate sub" :class="{ warning: current.overlaps_with }">{{ summary }}</view>
+        <view class="truncate sub">{{ summary }}</view>
       </view>
       <VoyageIcon name="chevron-up" :size="16" />
     </button>
@@ -274,9 +273,6 @@ onUnmounted(() => cleanup())
 .sub {
   font-size: 12px;
   color: #536d65;
-}
-.warning {
-  color: #ab441d;
 }
 .density {
   height: 31px;

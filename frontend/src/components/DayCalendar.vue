@@ -108,6 +108,7 @@ function densityMenu() {
 function links() {
   const byId = new Map(rows.value.map((r) => [r.item.id, r]))
   return props.legs
+    .filter((leg) => leg.gap !== null)
     .map((leg) => {
       const a = byId.get(leg.from)!,
         b = byId.get(leg.to)!
@@ -293,10 +294,12 @@ function cardStyle(r: Block) {
     top: pad + row.top + 'px',
     height: row.height + 'px',
     left: (r.lane * 100) / r.count + '%',
-    width: 100 / r.count + '%',
+    width: r.count === 1 ? '100%' : 'calc(' + 100 / r.count + '% - 4px)',
   }
 }
-function textTime(r: Block) {
+function textTime(r: Block, compact = false) {
+  const crowded = compact && r.count >= 3
+  const startOnly = crowded && (props.editing || r.count > 3)
   if (drag.value?.id === r.item.id && preview.value) r = preview.value
   if (r.item.timezone !== r.item.end_timezone && r.item.date === r.item.end_date)
     return r.item.time + ' → ' + r.item.end_time
@@ -306,7 +309,8 @@ function textTime(r: Block) {
       : r.item.date < props.day
         ? '续住'
         : '入住 ' + r.item.time
-  return clock(r.start) + (r.start === r.end ? '' : ' – ' + clock(r.end))
+  if (startOnly || r.start === r.end) return clock(r.start)
+  return clock(r.start) + (crowded ? '–' : ' – ') + clock(r.end)
 }
 function legTap(l: Leg) {
   if (!blocked()) emit('leg', l)
@@ -344,9 +348,10 @@ function legTap(l: Leg) {
                 itemType(r.item),
                 {
                   selected: r.item.id === active,
-                  conflicting: r.conflict,
                   short: r.height < 51,
                   narrow: r.count > 1,
+                  crowded: r.count >= 3,
+                  multiline: r.count > 1 && r.height >= 76,
                   changing: drag?.id === r.item.id,
                   editable:
                     editing &&
@@ -364,7 +369,7 @@ function legTap(l: Leg) {
               <view class="category"><VoyageIcon :name="itemIcon(r.item)" :size="16" /></view>
               <view class="copy grow">
                 <view class="truncate bold">{{ r.item.title || '新安排' }}</view>
-                <view class="when truncate">{{ textTime(r) }}</view>
+                <view class="when truncate">{{ textTime(r, true) }}</view>
                 <view
                   v-if="
                     r.height > 110 &&
@@ -377,7 +382,7 @@ function legTap(l: Leg) {
                   {{ r.item.stops[0]?.address || r.item.description }}
                 </view>
               </view>
-              <text v-if="!editing" class="ordinal">{{ r.conflict ? '冲突' : r.number }}</text>
+              <text v-if="!editing" class="ordinal">{{ r.number }}</text>
               <template
                 v-if="
                   editing && r.item.date === r.item.end_date && r.item.timezone === r.item.end_timezone
@@ -412,7 +417,7 @@ function legTap(l: Leg) {
               class="leg"
               :class="[c.leg.status, { compact: c.compact }]"
               :style="c.style"
-              :aria-label="c.leg.label + ' ' + c.leg.note"
+              :aria-label="c.leg.description"
               @tap.stop="legTap(c.leg)"
             >
               <VoyageIcon :name="modeIcons[c.leg.mode]" :size="14" />
@@ -558,16 +563,6 @@ function legTap(l: Leg) {
 .event:not(.selected):hover {
   box-shadow: inset 0 0 0 1px #36897677;
 }
-.event.conflicting {
-  box-shadow: inset 0 0 0 1px #cc4038;
-  background: #fff3f1;
-}
-.event.conflicting.selected {
-  outline: 2px solid #b72d28;
-}
-.conflicting .ordinal {
-  color: #bc2924;
-}
 .event.cancelled {
   opacity: 0.55;
   text-decoration: line-through;
@@ -645,6 +640,19 @@ function legTap(l: Leg) {
   font-size: 11px;
   margin-top: 0;
 }
+.crowded {
+  padding: 0 4px;
+}
+.crowded .when {
+  font-size: 10px;
+}
+.multiline .bold {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 .leg {
   position: absolute;
   left: 0;
@@ -674,11 +682,6 @@ function legTap(l: Leg) {
   color: #a54709;
   background: #fff0dc;
 }
-.leg.conflict,
-.conflict .spare {
-  color: #bc332d;
-  background: #ffebe8;
-}
 .leg.compact {
   height: 21px;
   left: auto;
@@ -688,9 +691,6 @@ function legTap(l: Leg) {
   padding: 0 4px;
   z-index: 2;
   transform: translateX(-3px);
-}
-.compact.conflict {
-  background: #ffebe8;
 }
 .compact.tight {
   background: #fff0dc;

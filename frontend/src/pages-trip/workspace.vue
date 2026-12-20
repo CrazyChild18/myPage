@@ -87,7 +87,7 @@ const nextStop = computed(() => visible.value.find((i) => i.id === onward.value?
 function changeLeg(l: Leg) {
   const to = visible.value.find((i) => i.id === l.to)
   if (!canEdit.value || saving.value || uploading.value || busy.value) {
-    toast(l.label + ' · ' + l.note)
+    toast(l.description)
     return
   }
   uni.showActionSheet({
@@ -202,11 +202,6 @@ watch(editing, (v) => {
 const dateLabel = (d: string) => (d ? dayjs(d).format('M月D日') : '日期待定')
 const dayIndex = computed(() => days.value.indexOf(date.value) + 1)
 const hasLater = computed(() => editing.value || items.value.some((i) => i.status === 'unscheduled'))
-const overlap = computed(() =>
-  !editing.value && current.value?.overlaps_with
-    ? items.value.find((t) => t.id === current.value?.overlaps_with)
-    : undefined,
-)
 function jumpTo(item: { id: string; date: string }) {
   selectDay(item.date)
   choose(item.id, true)
@@ -592,12 +587,6 @@ function dropItem(i: number) {
                       }}
                     </view>
                   </view>
-                  <VoyageIcon
-                    v-if="!editing && item.overlaps_with"
-                    name="triangle-alert"
-                    color="#b65736"
-                    :size="16"
-                  />
                   <view v-if="editing" class="muted desktop">
                     <VoyageIcon name="grip-vertical" :size="16" />
                   </view>
@@ -751,11 +740,6 @@ function dropItem(i: number) {
                       <VoyageIcon name="chevron-right" :size="15" />
                     </button>
                   </view>
-                  <button v-if="overlap" class="overlap" @tap="jumpTo(overlap)">
-                    <VoyageIcon name="triangle-alert" :size="16" />
-                    <text class="truncate">与「{{ overlap.title }}」时间重叠</text>
-                    <VoyageIcon name="chevron-right" :size="15" />
-                  </button>
                   <view class="divider" />
                   <view v-for="(s, n) in current.stops" :key="n" class="row stop">
                     <VoyageIcon name="map-pin" color="#28705b" />
@@ -799,7 +783,7 @@ function dropItem(i: number) {
                   <VoyageIcon :name="modeIcons[onward.mode]" />
                   <view class="grow">
                     <view class="truncate bold">下一站 · {{ nextStop.title || '新安排' }}</view>
-                    <view class="small">{{ onward.label }} · {{ onward.note }}</view>
+                    <view class="small">{{ onward.description }}</view>
                   </view>
                   <VoyageIcon v-if="canEdit" name="chevron-down" :size="14" />
                 </button>
@@ -922,10 +906,6 @@ function dropItem(i: number) {
 .next-stop.tight {
   background: #fff0dc;
   color: #a54709;
-}
-.next-stop.conflict {
-  background: #fce8e5;
-  color: #ae3131;
 }
 .saving .panels {
   pointer-events: none;
@@ -1066,13 +1046,6 @@ function dropItem(i: number) {
   width: calc(100% - 56px);
   max-width: 364px;
   box-shadow: 0 6px 30px #1728171f;
-}
-.overlap {
-  color: #994323;
-  background: #fff1e7;
-  font-size: 13px;
-  justify-content: flex-start;
-  padding: 0 12px;
 }
 .detail {
   display: flex;

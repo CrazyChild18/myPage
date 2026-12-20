@@ -70,7 +70,7 @@ export function blocksFor(items: Item[], day: string, scale: number) {
     const span = interval(item, day)
     const top = span.start * scale
     const height = Math.max(39, (span.end - span.start) * scale - 2)
-    return { ...span, item, number: i + 1, top, height, lane: 0, count: 1, conflict: false }
+    return { ...span, item, number: i + 1, top, height, lane: 0, count: 1 }
   })
   // Minimum-size cards may collide visually even when the actual times don't.
   let ends: number[] = [],
@@ -85,26 +85,6 @@ export function blocksFor(items: Item[], day: string, scale: number) {
     r.lane = lane < 0 ? ends.length : lane
     ends[r.lane] = r.top + r.height + 1
     for (let j = first; j <= i; j++) rows[j].count = ends.length
-  }
-  // Collision lanes use wall time and minimum card height. Only overlapping instants
-  // count as conflicts, including when departure and arrival have different zones.
-  const mixed = items.some((i) => i.timezone !== items[0].timezone || i.end_timezone !== i.timezone)
-  const spans = rows
-    .filter((r) => r.item.type !== 'lodging' && r.item.status !== 'cancelled')
-    .map((row) => {
-      const i = row.item
-      const start = mixed ? instant(i.date, i.time, i.timezone) : row.start
-      const end = mixed ? instant(i.end_date, i.end_time, i.end_timezone) : row.end
-      return { row, start, end }
-    })
-    .filter((r) => r.end > r.start)
-    .sort((a, b) => a.start - b.start)
-  const groups = new Map<string, (typeof spans)[number]>()
-  for (const span of spans) {
-    const key = span.row.item.parent_item_id || ''
-    const latest = groups.get(key)
-    if (latest && latest.end > span.start) latest.row.conflict = span.row.conflict = true
-    if (!latest || span.end > latest.end) groups.set(key, span)
   }
   return rows
 }
@@ -181,10 +161,10 @@ export function describeLeg(leg: ReturnType<typeof dayLegs>[number], result?: Le
   const real = !!result?.available && !!result.duration_s
   const duration = real ? Math.ceil(result!.duration_s! / 60) : leg.guess
   const spare = duration === null || leg.gap === null ? null : leg.gap - duration
-  const status = leg.gap === null ? 'conflict' : spare !== null && spare < 10 ? 'tight' : ''
+  const status = spare !== null && spare < 10 ? 'tight' : ''
   const note =
     leg.gap === null
-      ? '时段重叠'
+      ? ''
       : spare === null
         ? '缺少坐标'
         : spare < 0
@@ -200,6 +180,7 @@ export function describeLeg(leg: ReturnType<typeof dayLegs>[number], result?: Le
     status,
     note,
     label,
+    description: note ? label + ' · ' + note : label,
     path: real && result?.geometry ? result.geometry : leg.coords,
   }
 }

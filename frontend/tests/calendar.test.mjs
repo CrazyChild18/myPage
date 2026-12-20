@@ -40,16 +40,34 @@ test('daily time order is independent of list order and scales in minutes', () =
   assert.equal(second.top - first.top, 180)
   assert.equal(first.height, 133)
 })
-test('short events share columns without false time conflicts', () => {
+test('concurrent items keep their own lanes and numbers without warning states', () => {
+  const items = [{ ...a, end_time: '11:15', overlaps_with: b.id }, b]
+  const cards = blocksFor(items, day, 1)
+  assert.deepEqual(
+    cards.map((r) => [r.number, r.lane, r.count]),
+    [
+      [1, 0, 2],
+      [2, 1, 2],
+    ],
+  )
+  assert.ok(cards.every((r) => !('conflict' in r)))
+  const rows = railLayout(items, day, 100)
+  assert.deepEqual(
+    rows.map((r) => [r.number, r.lane]),
+    [
+      [1, 0],
+      [2, 1],
+    ],
+  )
+  const [leg] = dayLegs(items, day)
+  assert.deepEqual(railLinks(rows, [describeLeg(leg)], 100), [])
+})
+test('short events in adjacent time slots share columns only when cards touch', () => {
   const instant = { ...a, time: '10:55', end_time: '10:55' }
   const cards = blocksFor([instant, b], day, 1)
   assert.equal(cards[0].count, 2)
   assert.equal(cards[1].lane, 1)
-  assert.ok(cards.every((c) => !c.conflict))
-  const overlap = blocksFor([{ ...a, end_time: '11:15' }, b], day, 1)
-  assert.ok(overlap.every((c) => c.conflict))
-  const cancelled = blocksFor([{ ...a, end_time: '11:15', status: 'cancelled' }, b], day, 1)
-  assert.ok(cancelled.every((c) => !c.conflict))
+  assert.equal(blocksFor([a, b], day, 1)[1].count, 1)
 })
 test('move and resize snap, preserve duration on move and stay on the same date', () => {
   assert.deepEqual(dragged(a, 'move', 22), { time: '09:15', end_time: '10:45' })
@@ -95,7 +113,7 @@ test('trip-zone clock and cross-zone transfer use absolute time', () => {
   assert.deepEqual(localClock(new Date('2027-02-02T16:15:00Z'), 'Asia/Shanghai'), { day, minute: 15 })
   const [leg] = dayLegs([a, { ...b, timezone: 'Asia/Tokyo' }], day)
   assert.equal(leg.gap, null)
-  assert.equal(describeLeg(leg).status, 'conflict')
+  assert.equal(describeLeg(leg).status, '')
 })
 test('overlapping stops have no transfer window or overlap minute count', () => {
   const [leg] = dayLegs([{ ...a, end_time: '13:10' }, b], day)
@@ -103,7 +121,9 @@ test('overlapping stops have no transfer window or overlap minute count', () => 
   assert.equal(shown.gap, null)
   assert.equal(shown.spare, null)
   assert.equal(shown.duration, 4)
-  assert.equal(shown.note, '时段重叠')
+  assert.equal(shown.note, '')
+  assert.equal(shown.status, '')
+  assert.equal(shown.description, shown.label)
 })
 
 test('camera keeps the trip between the panels and wraps across the dateline', () => {
@@ -116,13 +136,6 @@ test('camera keeps the trip between the panels and wraps across the dateline', (
   assert.ok(center.zoom >= 8)
   const right = camera([place], 1400, 800, { width: 1000, center: 900 })
   assert.ok(Math.abs(((place.lng - right.lng) / 360) * 256 * 2 ** right.zoom - 200) < 0.01)
-})
-
-test('overlap uses absolute instants even if local clocks disagree', () => {
-  const local = { ...a, time: '09:00', end_time: '11:15', end_timezone: 'Asia/Tokyo' }
-  assert.ok(blocksFor([local, b], day, 1).every((r) => !r.conflict))
-  const earlier = { ...b, timezone: 'Asia/Tokyo', end_timezone: 'Asia/Tokyo' }
-  assert.ok(blocksFor([a, earlier], day, 1).every((r) => r.conflict))
 })
 
 test('nested stops stack below the long visit while retaining map indexes and sibling routing', () => {
@@ -148,7 +161,10 @@ test('nested stops stack below the long visit while retaining map indexes and si
       ['park', 'hotel', 30],
     ],
   )
-  assert.ok(blocksFor(list, day, 1).every((r) => !r.conflict))
+  assert.deepEqual(
+    blocksFor(list, day, 1).map((r) => r.count),
+    [2, 2, 2, 1],
+  )
   assert.deepEqual(parentOptions(meal, list), [park])
   assert.deepEqual(parentOptions(park, list), [])
   assert.deepEqual(parentOptions({ ...meal, end_time: '14:10' }, list), [])
@@ -210,7 +226,7 @@ test('nested blocks remain below the visit when a prior lane becomes free', () =
     [0, 1, 2],
   )
   assert.deepEqual(
-    blocksFor([outside, visit, child], day, 1).map((r) => r.conflict),
-    [true, true, false],
+    blocksFor([outside, visit, child], day, 1).map((r) => r.lane),
+    [0, 1, 0],
   )
 })
