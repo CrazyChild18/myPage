@@ -3,6 +3,7 @@
 import datetime
 import hashlib
 import json
+from ipaddress import ip_address, ip_network
 import os
 import secrets
 from pathlib import Path
@@ -16,6 +17,7 @@ from flask import (
     send_from_directory,
     session,
 )
+from flask.sessions import SecureCookieSessionInterface
 from flask_compress import Compress
 from itsdangerous import BadSignature
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -40,7 +42,30 @@ from backend.expenses import ensure_expense_defaults
 from backend.settings import DIST_DIR, MAX_ATTACHMENT_BYTES
 from backend.transactions import connection, finish_transaction
 
+def is_lan_http():
+    """Allow only the explicitly configured direct LAN endpoint."""
+    origin = os.environ.get("LAN_HTTP_ORIGIN", "").rstrip("/")
+    subnet = os.environ.get("LAN_HTTP_SUBNET", "")
+    if not origin or not subnet or request.scheme != "http" or request.host_url != origin + "/":
+        return False
+    try:
+        address = ip_address(request.remote_addr or "")
+        return address.is_private and address in ip_network(subnet)
+    except ValueError:
+        return False
+
+
+class SiteSessions(SecureCookieSessionInterface):
+    def get_cookie_name(self, app):
+        name = super().get_cookie_name(app)
+        return name + "_lan" if is_lan_http() else name
+
+    def get_cookie_secure(self, app):
+        return False if is_lan_http() else super().get_cookie_secure(app)
+
+
 app = Flask(__name__, static_folder=None)
+app.session_interface = SiteSessions()
 app.config["MAX_CONTENT_LENGTH"] = MAX_ATTACHMENT_BYTES + 65536
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 app.config["SESSION_COOKIE_NAME"] = "voyageplanner_session"
@@ -177,6 +202,8 @@ def authorized_request():
     if writing and (not bearer or view_name() == "auth_login"):
         origin = request.headers.get("Origin")
         expected = os.environ.get("PUBLIC_ORIGIN") or request.host_url
+        if is_lan_http():
+            expected = request.host_url
         if (origin and origin.rstrip("/") != expected.rstrip("/")) or (
             not origin and request.headers.get("X-Voyage-Client") != "web"
         ):
