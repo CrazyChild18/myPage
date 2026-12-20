@@ -119,6 +119,20 @@ class Migration(unittest.TestCase):
             )
             self.assertEqual(read(db, "one", "node-later")[0]["status"], "unscheduled")
 
+    def test_item_images_become_photos_but_receipts_and_trip_files_do_not(self):
+        with database.connection() as db:
+            db.execute("UPDATE expenses SET attachment_id='stay' WHERE id='2'")
+            db.execute("UPDATE nodes SET cover_attachment_id='node' WHERE id='flight'")
+        database.migrate_database()
+        from backend.files import trip_files
+
+        with database.connection() as db:
+            files = list(trip_files(db, "one"))
+        self.assertEqual(files[0]["id"], "node")
+        self.assertEqual([f["id"] for f in files if f["is_receipt"]], ["stay"])
+        self.assertEqual({f["id"] for f in files if f["purpose"] == "photo"}, {"node", "lodging"})
+        self.assertEqual({f["id"] for f in files if f["purpose"] == "attachment"}, {"trip", "stay"})
+
     def test_partial_upgrade_is_rolled_back(self):
         with database.connection() as db:
             db.execute("UPDATE trips SET timezone='invalid'")

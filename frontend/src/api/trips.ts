@@ -39,6 +39,7 @@ export interface Expense {
 }
 export interface Item {
   overlaps_with?: string
+  photos?: Attachment[]
   id: string
   title: string
   description: string
@@ -109,6 +110,8 @@ export interface ChecklistItem {
 }
 export interface Attachment {
   id: string
+  purpose: 'photo' | 'attachment'
+  is_receipt: boolean
   kind: string
   owner_type: string
   owner_id: string

@@ -30,7 +30,7 @@ from backend.expenses import (
     list_expenses_payload,
     sync_project_expense,
 )
-from backend.files import attachment_api, public_image_url
+from backend.files import public_image_url, trip_files
 from backend.maps import maps
 from backend.members import member_api
 from backend.settings import DEFAULT_DOMESTIC_MAP_PROVIDER, DEFAULT_OWNER_NAME
@@ -244,15 +244,13 @@ def get_trip_bundle(slug):
         result["itinerary_items"] = events.read(db, trip["id"], check_times=True)
         result["checklist"] = serialize_checklist(db, slug)
         result["expenses"] = list_expenses_payload(db, slug)
-        result["attachments"] = [
-            attachment_api(row)
-            for row in db.execute(
-                """SELECT * FROM attachments
-                WHERE trip_id = ? AND deleted_at IS NULL
-                ORDER BY sort_order, created_at, id""",
-                (trip["id"],),
-            ).fetchall()
-        ]
+        result["attachments"] = []
+        photos = {i["id"]: i.setdefault("photos", []) for i in result["itinerary_items"]}
+        for file in trip_files(db, trip["id"]):
+            if file["purpose"] == "photo":
+                photos[file["owner_id"]].append(file)
+            else:
+                result["attachments"].append(file)
         result["revision"] = revision
     response = jsonify(result)
     response.headers["ETag"] = etag
@@ -302,6 +300,7 @@ def summaries(db, tid=None):
         (SELECT count(*) FROM itinerary_items WHERE trip_id=root.id AND deleted_at IS NULL) AS node_count,
         (SELECT coalesce(sum(base_amount),0) FROM expenses WHERE trip_id=root.id AND deleted_at IS NULL) AS total,
         (SELECT storage_key FROM attachments WHERE trip_id=root.id AND deleted_at IS NULL AND kind='image'
+         AND (id=root.cover_attachment_id OR owner_type='trip' OR purpose='photo')
          ORDER BY (id=root.cover_attachment_id) DESC, (owner_type='trip') DESC,sort_order,created_at LIMIT 1) AS cover,
         ARRAY(SELECT DISTINCT s.city FROM event_stops s JOIN itinerary_items i ON i.id=s.item_id
                WHERE i.trip_id=root.id AND i.deleted_at IS NULL AND s.city<>'' ORDER BY s.city LIMIT 6) AS cities,

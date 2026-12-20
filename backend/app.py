@@ -84,6 +84,9 @@ def init_database():
 
             reset_trip(db)
             events.import_legacy(db, trip_row(db, TRIP["slug"]), gcj02_to_wgs84)
+            # This sample is imported after the v9 migration on a fresh database.
+            db.execute("""UPDATE attachments SET purpose='photo'
+                WHERE owner_type='itinerary_item' AND kind='image'""")
         for row in db.execute("SELECT id FROM trips WHERE deleted_at IS NULL").fetchall():
             ensure_expense_defaults(db, row["id"])
 

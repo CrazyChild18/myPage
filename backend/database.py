@@ -16,6 +16,7 @@ SCHEMA_MIGRATIONS = (
     (6, PROJECT_DIR / "schema-v6.sql"),
     (7, PROJECT_DIR / "schema-v7.sql"),
     (8, PROJECT_DIR / "schema-v8.sql"),
+    (9, PROJECT_DIR / "schema-v9.sql"),
 )
 
 

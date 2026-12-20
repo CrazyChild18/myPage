@@ -241,12 +241,66 @@ class Workflows(unittest.TestCase):
         self.save(dict(op="delete", id=iid))
         self.assertEqual(float(self.bundle()["total"]), 0)
 
-    def upload(self, buf, name, status=201):
+    def upload(self, buf, name, status=201, **fields):
         buf.seek(0)
-        data = dict(file=(buf, name), expected_revision=str(self.bundle()["revision"]))
+        data = dict(file=(buf, name), expected_revision=str(self.bundle()["revision"]), **fields)
         resp = self.owner.post(self.path + "/attachments", data=data)
         self.assertEqual(resp.status_code, status, resp.json)
         return resp.json
+
+    def test_item_gallery_keeps_document_images_and_pdfs_separate(self):
+        meal = dict(
+            op="create", fields={**FIELDS, "title": "山顶餐厅", "details": {"activity_subtype": "meal"}}
+        )
+        first, second = self.save(meal, CREATE)["ids"]
+        target = dict(owner_type="itinerary_item", owner_id=first)
+
+        def image(name, **kwargs):
+            buf = BytesIO()
+            Image.new("RGB", (36, 48), "green").save(buf, format="JPEG")
+            return self.upload(buf, name, **kwargs)
+
+        a = image("餐厅.jpg", **target)
+        b = image("菜单.jpg", **target, purpose="photo")
+        c = image("湖边.jpg", owner_type="itinerary_item", owner_id=second)
+        ticket = image("票据.jpg", **target, purpose="attachment")
+        doc = PdfWriter()
+        doc.add_blank_page(width=600, height=850)
+        data = BytesIO()
+        doc.write(data)
+        pdf = self.upload(data, "订单.pdf", **target)
+        self.upload(BytesIO(b"%PDF-1.7"), "订单.pdf", 400, **target, purpose="photo")
+        image("行程.jpg", purpose="photo", status=400)
+
+        def photos():
+            return {i["id"]: [f["id"] for f in i["photos"]] for i in self.bundle()["itinerary_items"]}
+
+        self.assertEqual(photos(), {first: [a["id"], b["id"]], second: [c["id"]]})
+        self.assertEqual(self.bundle()["attachments"], [ticket, pdf])
+        self.assertEqual(self.owner.get(self.path + "/attachments").json, [ticket, pdf])
+        self.assertEqual(
+            self.owner.get(
+                self.path + "/attachments", query_string=dict(purpose="photo", **target)
+            ).json,
+            [a, b],
+        )
+        self.write("/attachments/" + pdf["id"], dict(purpose="photo"), "PUT", 404)
+        path = "/attachments/" + a["id"]
+        rev = self.bundle()["revision"]
+        self.write(path, dict(purpose="attachment"), "PUT")
+        self.assertEqual(photos()[first], [b["id"]])
+        self.assertEqual(self.bundle()["attachments"][0]["url"], a["url"])
+        self.write(path, dict(purpose="photo", expected_revision=rev), "PUT", 409)
+        self.write(path, dict(purpose="photo"), "PUT")
+        self.write("/members", dict(name="小艾", user_id=self.alice_id, role="viewer"))
+        self.assertEqual(
+            self.alice.put(self.path + path, json=dict(purpose="attachment")).status_code, 403
+        )
+        self.assertEqual(len(self.alice.get(self.path + "/bundle").json["attachments"]), 2)
+        self.write(path, {}, "DELETE")
+        self.assertEqual(photos()[first], [b["id"]])
+        self.save(dict(op="delete", id=second))
+        self.assertIn(c["id"], [f["id"] for f in self.bundle()["attachments"]])
 
     def test_attachment_access(self):
         doc = PdfWriter()

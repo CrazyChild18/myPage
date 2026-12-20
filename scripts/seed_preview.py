@@ -2,6 +2,7 @@
 
 import os
 from datetime import date, timedelta
+from pathlib import Path
 
 if __name__ != "__main__" or os.getenv("SEED_DEMO") != "1":
     raise SystemExit("Run explicitly with SEED_DEMO=1 on a disposable local database.")
@@ -163,5 +164,26 @@ for title, begin, duration, city, zone, people, spots in [
         )
         for i, (name, lat, lng) in enumerate(spots)
     ]
-    write(t, "/itinerary", dict(changes=changes), "PUT")
+    saved = write(t, "/itinerary", dict(changes=changes), "PUT")
+    if city in ("大连", "京都"):
+        index, filename, caption = (
+            (0, "sea.jpg", "海岸风光 · 示例图")
+            if city == "大连"
+            else (1, "kyoto.jpg", "京都街景 · 示例图")
+        )
+        with (Path(__file__).resolve().parents[1] / "frontend/src/static" / filename).open(
+            "rb"
+        ) as image:
+            response = c.post(
+                "/api/trips/" + t["slug"] + "/attachments",
+                data=dict(
+                    file=(image, filename),
+                    owner_type="itinerary_item",
+                    owner_id=saved["ids"][index],
+                    expected_revision=str(saved["revision"]),
+                    purpose="photo",
+                    caption=caption,
+                ),
+            )
+            assert response.status_code == 201, response.json
 print("Loaded", len(call("")), "private preview trips.")

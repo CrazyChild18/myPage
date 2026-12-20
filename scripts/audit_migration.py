@@ -70,6 +70,10 @@ def report(db):
              OR (a.owner_type='expense' AND EXISTS(SELECT 1 FROM expenses e
                  WHERE e.id=a.owner_id AND e.trip_id=a.trip_id AND e.deleted_at IS NULL)))""")
         )
+    if version >= 9:
+        issues["misclassified_receipts"] = count("""SELECT 1 FROM attachments a
+            JOIN expenses e ON e.attachment_id=a.id
+            WHERE a.purpose='photo' AND a.deleted_at IS NULL AND e.deleted_at IS NULL""")
     return dict(version=version, totals=totals, issues=issues)
 
 

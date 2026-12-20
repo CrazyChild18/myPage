@@ -74,7 +74,8 @@ def context(db, trip, role):
         categories=expenses["categories"],
         checklist=serialize_checklist(db, trip["slug"])["items"],
         attachments=db.execute(
-            "SELECT kind,original_name,page_count FROM attachments WHERE trip_id=? AND deleted_at IS NULL",
+            """SELECT kind,original_name,page_count FROM attachments
+            WHERE trip_id=? AND deleted_at IS NULL AND purpose='attachment'""",
             (trip["id"],),
         ).fetchall(),
     )

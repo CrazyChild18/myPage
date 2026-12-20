@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { API_BASE, headers } from '@/api/request'
-import { path, type Attachment } from '@/api/trips'
+import { useFileUpload, viewFile } from '@/utils/files'
+import type { Attachment } from '@/api/trips'
 import { type DetailProps, useWriter } from '@/stores/trip'
 import { mediaUrl } from '@/utils/media'
 import { toast, confirm } from '@/utils/ui'
@@ -11,8 +11,7 @@ const write = useWriter()
 const props = defineProps<DetailProps & { initialOwner?: string }>()
 const emit = defineEmits(['refresh', 'freeze'])
 const owner = ref(props.initialOwner || ''),
-  preview = ref<Attachment>(),
-  uploading = ref(false)
+  preview = ref<Attachment>()
 const options = computed(() => [
   { id: '', title: '所有附件', type: 'trip' },
   { id: props.trip.id, title: '行程资料', type: 'trip' },
@@ -31,140 +30,15 @@ const target = computed(() => options.value.find((o) => o.id === owner.value) ||
 const files = computed(() =>
   props.trip.attachments.filter((f) => !owner.value || f.owner_id === owner.value),
 )
+const itemIds = computed(() => new Set(props.trip.itinerary_items.map((i) => i.id)))
 const label = (f: Attachment) => options.value.find((o) => o.id === f.owner_id)?.title || '行程资料'
+const { selectFile, uploading } = useFileUpload(() => emit('refresh'))
 watch([preview, uploading], () => emit('freeze', !!preview.value || uploading.value))
-function selectFile() {
-  // #ifdef H5
-  const input = document.createElement('input')
-  input.type = 'file'
-  input.accept = 'image/jpeg,image/png,image/webp,image/gif,application/pdf'
-  input.onchange = async () => {
-    const file = input.files?.[0]
-    if (!file) return
-    if (file.size > 20 * 1024 * 1024) return toast('请选择 20 MB 以内的文件')
-    const data = new FormData()
-    data.append('file', file)
-    Object.entries(metadata()).forEach(([k, v]) => data.append(k, v))
-    uploading.value = true
-    try {
-      const res = await fetch(url(), {
-        method: 'POST',
-        body: data,
-        headers: headers(),
-        credentials: 'include',
-      })
-      if (!res.ok) throw new Error((await res.json()).error)
-      done()
-    } catch (e) {
-      toast(e)
-    } finally {
-      uploading.value = false
-    }
-  }
-  input.click()
-  // #endif
-  // #ifdef MP-WEIXIN
-  uni.showActionSheet({
-    itemList: ['从相册或相机选择', '从聊天选择文件'],
-    success: ({ tapIndex }) => {
-      if (!tapIndex) chooseImage()
-      else
-        uni.chooseMessageFile({
-          count: 1,
-          type: 'file',
-          extension: ['pdf'],
-          success: (r) => upload(r.tempFiles[0].path),
-        })
-    },
-  })
-  // #endif
-  // #ifdef APP-PLUS
-  chooseImage()
-  // #endif
+async function showOnItem(file: Attachment) {
+  if (await write('/attachments/' + file.id, 'PUT', { purpose: 'photo' })) toast('已移至安排详情')
 }
-function url() {
-  return API_BASE + '/api' + path(props.trip.slug) + '/attachments'
-}
-function metadata() {
-  return {
-    owner_id: target.value.id || props.trip.id,
-    owner_type: target.value.type,
-    expected_revision: String(props.trip.revision),
-  }
-}
-function done() {
-  emit('refresh')
-  toast('已上传')
-}
-function chooseImage() {
-  uni.chooseImage({ count: 1, success: (r) => upload(r.tempFilePaths[0]) })
-}
-function upload(filePath: string) {
-  uploading.value = true
-  uni.uploadFile({
-    url: url(),
-    header: headers(),
-    filePath,
-    name: 'file',
-    formData: metadata(),
-    success: (r) => {
-      if (r.statusCode === 201) done()
-      else toast('上传失败，请检查文件并刷新重试')
-    },
-    fail: () => toast('网络异常'),
-    complete: () => {
-      uploading.value = false
-    },
-  })
-}
-function viewFile(file: Attachment, download = false) {
-  const local = file.url.startsWith('/uploads/')
-  const link = mediaUrl(file.url) + (local && download ? '?download=1' : '')
-  if (!/^https?:\/\//.test(link) && !link.startsWith('/uploads/')) return toast('文件地址不可用')
-  // #ifdef H5
-  if (download) {
-    const a = document.createElement('a')
-    a.href = link
-    a.target = '_blank'
-    a.rel = 'noopener noreferrer'
-    a.download = file.original_name
-    a.click()
-    return
-  }
-  if (file.kind === 'image') {
-    uni.previewImage({ urls: [link] })
-    return
-  }
-  preview.value = file
-  // #endif
-  // #ifndef H5
-  if (!local) {
-    if (file.kind === 'image') uni.previewImage({ urls: [link] })
-    return
-  }
-  uni.downloadFile({
-    url: link,
-    header: headers(),
-    success: (r) => {
-      if (r.statusCode !== 200) return toast('附件不可用')
-      if (file.kind === 'image' && download)
-        uni.saveImageToPhotosAlbum({
-          filePath: r.tempFilePath,
-          success: () => toast('已保存到相册'),
-          fail: () => toast('请允许保存到相册'),
-        })
-      else if (file.kind === 'image') uni.previewImage({ urls: [r.tempFilePath] })
-      else
-        uni.openDocument({
-          filePath: r.tempFilePath,
-          fileType: 'pdf',
-          showMenu: true,
-          fail: () => toast('请在网页端下载原文件'),
-        })
-    },
-    fail: () => toast('附件下载失败'),
-  })
-  // #endif
+function previewFile(file: Attachment) {
+  viewFile(file, false, (pdf) => (preview.value = pdf))
 }
 async function remove(file: Attachment) {
   if (await confirm('删除附件？', file.original_name, '删除'))
@@ -178,7 +52,12 @@ async function makeCover(file: Attachment) {
   <view class="block flex-col">
     <view class="spread">
       <view class="subhead">旅行附件 · {{ files.length }}</view>
-      <button v-if="canEdit" class="primary" :disabled="busy || uploading" @tap="selectFile">
+      <button
+        v-if="canEdit"
+        class="primary"
+        :disabled="busy || uploading"
+        @tap="selectFile(trip, target)"
+      >
         <VoyageIcon name="upload" />
         {{ uploading ? '上传中…' : '上传附件' }}
       </button>
@@ -191,7 +70,11 @@ async function makeCover(file: Attachment) {
     </picker>
     <view v-if="canEdit" class="small">
       图片或 PDF，单个文件不超过 20 MB。{{
-        owner ? '将上传到当前所选项目。' : '默认保存到行程资料，也可先选择具体安排或费用。'
+        target.type === 'itinerary_item'
+          ? '此处存放票据等资料。安排展示图可在「安排详情」中添加。'
+          : owner
+            ? '将上传到当前所选项目。'
+            : '默认保存到行程资料，也可先选择具体安排或费用。'
       }}
     </view>
     <view v-if="!files.length" class="empty">
@@ -200,7 +83,7 @@ async function makeCover(file: Attachment) {
     </view>
     <view class="file-grid">
       <view v-for="file in files" :key="file.id" class="file">
-        <view class="click" @tap="viewFile(file)">
+        <view class="click" @tap="previewFile(file)">
           <!-- #ifdef H5 -->
           <image
             v-if="file.kind === 'image'"
@@ -222,7 +105,21 @@ async function makeCover(file: Attachment) {
           <view class="file-title bold truncate">{{ file.original_name }}</view>
           <view class="small truncate">{{ label(file) }}</view>
         </view>
-        <view class="row">
+        <view class="row wrap">
+          <button
+            v-if="
+              canEdit &&
+              file.owner_type === 'itinerary_item' &&
+              file.kind === 'image' &&
+              !file.is_receipt &&
+              itemIds.has(file.owner_id)
+            "
+            class="mini flat"
+            :disabled="busy || uploading"
+            @tap="showOnItem(file)"
+          >
+            移至展示图
+          </button>
           <button
             v-if="trip.role === 'owner' && file.kind === 'image'"
             class="mini flat"

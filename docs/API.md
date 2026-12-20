@@ -60,8 +60,11 @@
 | `T/checklist` | GET 整份清单。`/items` POST title、category、member_ids、notes、due_date。`/items/{id}` PUT、DELETE，`/items/{id}/members/{member_id}` PUT confirmed 布尔值 |
 | `T/expenses` | GET 账本和汇总，POST 其他消费，`/{id}` PUT、DELETE。项目金额走 itinerary。传 title、amount、currency、spent_date，可传 category_id、exchange_rate、notes |
 | `T/expense-categories` | GET、POST，`/{id}` PUT、DELETE |
-| `T/attachments` | GET 可按 owner_type 和 owner_id 筛选。POST multipart 传 file、owner_type、owner_id、expected_revision。`/{id}` DELETE |
+| `T/attachments` | GET 默认资料附件，`?purpose=photo` 查展示图，可叠加 owner_type 和 owner_id。POST multipart 传 file、owner_type、owner_id、purpose、expected_revision。只有 itinerary_item 的图片可用 photo，省略 purpose 时这类图片默认 photo，其余默认 attachment |
+| `T/attachments/{id}` | PUT 传 purpose 和 expected_revision，在 photo 和 attachment 间切换。仅支持有效安排下的图片，绑定费用的收据不可移为展示图。DELETE 删除文件，同样需要版本 |
 | `/uploads/{path}` | 按行程权限读取。加 `?download=1` 下载。有原件的新图片优先返回原件 |
 | `T/assistant`、`/api/assistant` | 会话、生成、提案确认和撤销见 [DSH 接口](ASSISTANT.md) |
+
+从 v9 开始，`bundle.itinerary_items[].photos` 为该安排的有序展示图数组，无图片返回空数组。旧节点封面优先。顶层 `attachments` 只含资料附件。两处复用文件元数据，包括 id、url、caption、purpose、is_receipt 等。上传展示图需先保存安排获取 ID。从附件页上传的票据截图应显式传 `purpose=attachment`。切换用途保留原文件和 ID，写成功后重新取整包。
 
 实际可执行请求样例在 [工作流测试](../tests/test_workflows.py) 和 [本地预览冒烟](../scripts/preview.py) 中。

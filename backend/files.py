@@ -20,7 +20,6 @@ from pypdf import PdfReader
 from backend.access import (
     actor_member,
     actor_role,
-    can_view_trip,
     can_write_trip,
     trip_row,
 )
@@ -69,6 +68,8 @@ def attachment_api(row):
         "owner_type": row["owner_type"],
         "owner_id": row["owner_id"],
         "kind": row["kind"],
+        "purpose": row["purpose"],
+        "is_receipt": bool(row.get("is_receipt")),
         "url": public_image_url(row["storage_key"]),
         "original_name": row.get("original_name") or "",
         "mime_type": row.get("mime_type") or "",
@@ -172,31 +173,41 @@ def save_image_variants(image, extension):
     return preview, mime_type, width, height
 
 
+def trip_files(db, trip_id):
+    """One ordered query for the bundle. Retain access if an item is later removed."""
+    rows = db.execute(
+        """SELECT a.*, i.id AS item_id,
+          EXISTS (SELECT 1 FROM expenses e WHERE e.attachment_id=a.id AND e.deleted_at IS NULL) AS is_receipt
+        FROM attachments a
+        LEFT JOIN itinerary_items i ON a.owner_type='itinerary_item' AND i.id=a.owner_id
+          AND i.trip_id=a.trip_id AND i.deleted_at IS NULL
+        WHERE a.trip_id=? AND a.deleted_at IS NULL
+        ORDER BY (a.purpose='photo' AND i.cover_attachment_id=a.id) IS TRUE DESC,
+                 a.sort_order, a.created_at, a.id""",
+        (trip_id,),
+    ).fetchall()
+    for row in rows:
+        if row["purpose"] == "photo" and not row["item_id"]:
+            row["purpose"] = "attachment"
+        yield attachment_api(row)
+
+
 @bp.get("/api/trips/<slug>/attachments")
 def list_trip_attachments(slug):
-    with connection() as db:
-        trip = trip_row(db, slug)
-        if not trip:
-            return jsonify({"error": "Trip not found"}), 404
-        if not can_view_trip(db, slug):
-            return jsonify({"error": "无权访问该行程"}), 403
-        conditions = ["trip_id = ?", "deleted_at IS NULL"]
-        params = [trip["id"]]
-        owner_type = request.args.get("owner_type", "").strip()
-        owner_id = request.args.get("owner_id", "").strip()
-        if owner_type:
-            conditions.append("owner_type = ?")
-            params.append(owner_type)
-        if owner_id:
-            conditions.append("owner_id = ?")
-            params.append(owner_id)
-        rows = db.execute(
-            f"""SELECT * FROM attachments
-            WHERE {" AND ".join(conditions)}
-            ORDER BY sort_order, created_at, id""",
-            tuple(params),
-        ).fetchall()
-    return jsonify([attachment_api(row) for row in rows])
+    purpose = request.args.get("purpose", "attachment")
+    if purpose not in ("attachment", "photo"):
+        return jsonify(error="文件用途无效"), 400
+    owner_type = request.args.get("owner_type", "").strip()
+    owner_id = request.args.get("owner_id", "").strip()
+    return jsonify(
+        [
+            f
+            for f in trip_files(g.db, g.trip["id"])
+            if f["purpose"] == purpose
+            and (not owner_type or f["owner_type"] == owner_type)
+            and (not owner_id or f["owner_id"] == owner_id)
+        ]
+    )
 
 
 @bp.post("/api/trips/<slug>/attachments")
@@ -230,6 +241,10 @@ def upload_trip_attachment(slug):
     if extension not in ALLOWED_IMAGE_EXTENSIONS | {".pdf"}:
         return jsonify({"error": "不支持的文件类型"}), 400
     kind = "image" if extension in ALLOWED_IMAGE_EXTENSIONS else "pdf" if extension == ".pdf" else "file"
+    item_image = owner_type == "itinerary_item" and kind == "image"
+    purpose = request.form.get("purpose", "photo" if item_image else "attachment")
+    if purpose != "attachment" and not (purpose == "photo" and item_image):
+        return jsonify(error="只有安排下的图片可以用作展示图"), 400
     width = height = None
     size_bytes = file.stream.seek(0, 2)
     file.stream.seek(0)
@@ -281,8 +296,8 @@ def upload_trip_attachment(slug):
             db.execute(
                 """INSERT INTO attachments
                 (id, trip_id, owner_type, owner_id, kind, storage_key, original_name,
-                 mime_type, size_bytes, caption, sort_order, uploaded_by_member_id, page_count,width,height)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 mime_type, size_bytes, caption, sort_order, uploaded_by_member_id, page_count,width,height,purpose)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     attachment_id,
                     trip_id,
@@ -299,6 +314,7 @@ def upload_trip_attachment(slug):
                     page_count,
                     width,
                     height,
+                    purpose,
                 ),
             )
             row = db.execute("SELECT * FROM attachments WHERE id = ?", (attachment_id,)).fetchone()
@@ -307,6 +323,27 @@ def upload_trip_attachment(slug):
         raise
     g.remove_on_rollback = lambda: delete_attachment_file(url)
     return jsonify(attachment_api(row)), 201
+
+
+@bp.put("/api/trips/<slug>/attachments/<attachment_id>")
+def change_image_purpose(slug, attachment_id):
+    purpose = (request.get_json(silent=True) or {}).get("purpose")
+    if purpose not in ("attachment", "photo"):
+        return jsonify(error="文件用途无效"), 400
+    row = g.db.execute(
+        """UPDATE attachments a SET purpose=?, updated_at=now()
+        FROM itinerary_items i
+        WHERE a.trip_id=? AND a.id=? AND a.deleted_at IS NULL AND a.kind='image'
+          AND a.owner_type='itinerary_item' AND i.id=a.owner_id AND i.trip_id=a.trip_id
+          AND i.deleted_at IS NULL
+          AND (?='attachment' OR NOT EXISTS
+            (SELECT 1 FROM expenses e WHERE e.attachment_id=a.id AND e.deleted_at IS NULL))
+          RETURNING a.*""",
+        (purpose, g.trip["id"], attachment_id, purpose),
+    ).fetchone()
+    if not row:
+        return jsonify(error="找不到该安排的图片"), 404
+    return jsonify(attachment_api(row))
 
 
 @bp.delete("/api/trips/<slug>/attachments/<attachment_id>")
@@ -331,7 +368,7 @@ def delete_trip_attachment(slug, attachment_id):
         )
         still_used = db.execute(
             """SELECT 1 FROM attachments
-            WHERE storage_key = ? AND deleted_at IS NULL LIMIT 1""",
+            WHERE split_part(storage_key,'#',1) = split_part(?,'#',1) AND deleted_at IS NULL LIMIT 1""",
             (existing["storage_key"],),
         ).fetchone()
         storage_key = existing["storage_key"]
