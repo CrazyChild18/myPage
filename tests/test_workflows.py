@@ -449,6 +449,60 @@ class Workflows(unittest.TestCase):
                 {"role": "editor"},
             )
 
+    def test_flight_transfer_is_explicit_and_survives_roundtrip(self):
+        a = dict(name="机场甲", lat=39, lng=110)
+        b = dict(name="机场乙", lat=37, lng=113, role="transfer")
+        c = dict(name="机场丙", lat=34, lng=117)
+        fields = {**FIELDS, "type": "transport", "details": dict(mode="flight"), "stops": [a, b, c]}
+        iid = self.save(dict(op="create", fields=fields))["ids"][0]
+        self.save(dict(op="update", id=iid, fields=dict(title="改名")))
+        row = self.bundle()["itinerary_items"][0]
+        self.assertEqual([s["role"] for s in row["stops"]], ["origin", "transfer", "destination"])
+        self.assertEqual(len(row["routes"]), 2)
+        self.save(dict(op="update", id=iid, fields=dict(stops=[b, c])), status=400)
+        self.save(dict(op="update", id=iid, fields=dict(stops=[a, {**b, "name": ""}, c])), status=400)
+        self.save(dict(op="create", fields={**fields, "details": {"mode": "train"}}), status=400)
+        self.save(dict(op="update", id=iid, fields=dict(stops=[a, c])))
+        self.assertEqual(len(self.bundle()["itinerary_items"][0]["routes"]), 1)
+        self.save(dict(op="update", id=iid, fields=dict(stops=[a, {**b, "role": "stop"}, c])))
+        row = self.bundle()["itinerary_items"][0]
+        self.assertEqual(row["stops"][1]["role"], "stop")
+        self.assertEqual([(r["from_stop"], r["to_stop"]) for r in row["routes"]], [(0, 2)])
+        self.save(dict(op="update", id=iid, fields=dict(stops=[a, b, c])))
+        self.assertEqual(len(self.bundle()["itinerary_items"][0]["routes"]), 2)
+
+    def test_ticket_times_fields_and_copy(self):
+        flight = {
+            **FIELDS,
+            "type": "transport",
+            "timezone": "Asia/Shanghai",
+            "time": "23:40",
+            "end_timezone": "Asia/Tokyo",
+            "end_date": "2030-06-05",
+            "end_time": "03:10",
+            "details": dict(
+                mode="flight", service_number="VP12", seat="14A", baggage="20kg", travel_class="经济舱"
+            ),
+            "stops": [dict(name="出发", lat=31, lng=121), dict(name="抵达", lat=35, lng=139)],
+        }
+        iid = self.save(dict(op="create", fields=flight))["ids"][0]
+        self.save(dict(op="update", id=iid, fields={"details": {"seat": "12A"}}))
+        row = self.bundle()["itinerary_items"][0]
+        self.assertEqual(row["elapsed_minutes"], 150)
+        self.assertEqual(row["details"]["baggage"], "20kg")
+        self.assertEqual(row["details"]["seat"], "12A")
+        self.assertTrue(row["routes"][0]["approximate"])
+        self.assertGreater(len(row["routes"][0]["geometry"]), 2)
+        result = self.owner.post(self.path + "/copy", json=dict(start_date="2030-07-01"))
+        clone = self.owner.get("/api/trips/" + result.json["slug"] + "/bundle").json["itinerary_items"][
+            0
+        ]
+        self.assertFalse(clone["details"].get("baggage"))
+        self.assertEqual(clone["details"]["service_number"], "VP12")
+        self.save(dict(op="update", id=iid, fields={"details": {"travel_class": "x" * 81}}), status=400)
+        self.save(dict(op="update", id=iid, fields={"details": {"baggage": ""}}))
+        self.assertFalse(self.bundle()["itinerary_items"][0]["details"].get("baggage"))
+
     def test_no_route_provider_still_saves_a_transport(self):
         ride = {
             **FIELDS,

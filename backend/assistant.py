@@ -57,9 +57,9 @@ def context(db, trip, role):
             item["expense"] = {
                 k: v for k, v in costs[item["id"]].items() if k in proposals.FIELDS["expense"]
             }
-        for k in ("routes", "revision", "journey_id"):
+        for k in ("routes", "revision", "journey_id", "elapsed_minutes"):
             item.pop(k, None)
-        for k in ("booking_no", "seat"):
+        for k in ("booking_no", "seat", *events.TICKET_FIELDS):
             item["details"].pop(k, None)
     return dict(
         title=trip["title"],

@@ -42,6 +42,7 @@ export interface Item {
   parent_item_id?: string | null
   onward_mode?: TravelMode
   overlaps_with?: string
+  elapsed_minutes?: number
   photos?: Attachment[]
   id: string
   title: string
@@ -64,11 +65,17 @@ export interface Item {
     booking_no?: string
     guests?: number
     service_number?: string
+    carriage?: string
+    travel_class?: string
+    baggage?: string
+    check_in_gate?: string
     seat?: string
     booking_site?: string
   }
   expense?: Expense
   routes: {
+    from_stop: number
+    to_stop: number
     provider: string
     geometry: [number, number][]
     distance_m: number

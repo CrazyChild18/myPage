@@ -45,6 +45,17 @@ const summary = computed(() => {
   const row = selected.value
   if (!row) return ''
   const leg = props.legs.find((l) => l.from === props.active)
+  if (row.item.type === 'transport') {
+    const n = row.item.elapsed_minutes || 0
+    const duration = (n >= 60 ? Math.floor(n / 60) + ' 小时 ' : '') + (n % 60 ? (n % 60) + ' 分' : '')
+    return [
+      row.item.details.service_number,
+      duration.trim() || row.item.stops[0]?.name,
+      row.item.stops[row.item.stops.length - 1]?.name,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
   const minutes = row.end - row.start
   const time = row.overnight
     ? row.checkout

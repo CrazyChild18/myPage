@@ -237,9 +237,10 @@ class Maps:
             for r in row["routes"]
             if keep_existing and r["provider"] == provider and not r["approximate"]
         }
-        segments = list(enumerate(zip(row["stops"], row["stops"][1:])))
+        segments = events.route_pairs(row)
         counts = dict(updated=0, retained=0, approximate=0, missing=0)
-        for i, (a, b) in sorted(segments, key=lambda pair: pair[0] in saved):
+        for i, j in sorted(segments, key=lambda pair: pair[0] in saved):
+            a, b = row["stops"][i], row["stops"][j]
             coords = (a["lat"], a["lng"], b["lat"], b["lng"])
             if None in coords:
                 counts["missing"] += 1
@@ -265,7 +266,7 @@ class Maps:
                 (
                     row["id"],
                     i,
-                    i + 1,
+                    j,
                     mode,
                     provider,
                     Jsonb(route["geometry"]),
@@ -282,7 +283,8 @@ class Maps:
         rows = [r for r in events.read(g.db, g.trip["id"]) if r["type"] == "transport"]
         for row in sorted(
             rows,
-            key=lambda r: sum(not part["approximate"] for part in r["routes"]) == len(r["stops"]) - 1,
+            key=lambda r: sum(not part["approximate"] for part in r["routes"])
+            == len(events.route_pairs(r)),
         ):
             for key, value in self.refresh(g.db, g.trip, row, keep_existing=True).items():
                 totals[key] += value

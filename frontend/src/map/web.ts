@@ -3,32 +3,26 @@ import { loadGoogleMaps, loadAmap, loadTencent } from './scriptLoaders'
 import { toProviderPoint } from './coordinates'
 import type { Provider } from '@/api/trips'
 
-export interface Point {
-  id: string
-  title: string
-  lat: number
-  lng: number
-  number: number
-}
-export interface Route {
-  path: [number, number][]
-  approx: boolean
-}
+import { paint, pointColor, pointLabel, stationLabel, fitPath, type Point, type Route } from './journey'
 function markerBody(pt: Point, selected: boolean, color: string, points: Point[]) {
   const pin = document.createElement('div')
-  pin.textContent = String(pt.number)
+  pin.textContent = pointLabel(pt)
   pin.style.cssText =
     'position:relative;background:' +
     color +
     ';width:31px;height:31px;color:white;text-align:center;line-height:28px;border:2px solid white;border-radius:50%;box-shadow:0 2px 8px #163a2666;font-size:14px;font-weight:bold'
   if (selected) {
     const tag = document.createElement('span')
-    tag.textContent = pt.title
+    tag.textContent = stationLabel(pt)
     tag.style.cssText =
       'position:absolute;left:50%;transform:translateX(-50%);padding:0 9px;max-width:134px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:26px;font-size:12px;background:#175848f5;box-shadow:0 2px 8px #14372f25;border-radius:9px;pointer-events:none'
-    const below = points.some(
-      (other) => other.lat > pt.lat && other.lat - pt.lat < 0.01 && Math.abs(other.lng - pt.lng) < 0.01,
-    )
+    if (pt.role) tag.style.backgroundColor = color
+    const below =
+      pt.role === '到' ||
+      points.some(
+        (other) =>
+          other.lat > pt.lat && other.lat - pt.lat < 0.01 && Math.abs(other.lng - pt.lng) < 0.01,
+      )
     if (points.length > 1) {
       if (points.every((other) => other.lng >= pt.lng)) tag.style.transform = 'translateX(-15%)'
       else if (points.every((other) => other.lng <= pt.lng)) tag.style.transform = 'translateX(-85%)'
@@ -97,14 +91,14 @@ export async function mountMap(
       points.forEach((pt, i) => {
         const selected = pt.id === active
         const position = positions[i],
-          color = selected ? '#c55c33' : '#166450',
-          label = String(pt.number)
+          color = pointColor(pt, active),
+          label = pointLabel(pt)
         const marker =
           p === 'google'
             ? new lib.Marker({
                 map,
                 position,
-                title: pt.title,
+                title: stationLabel(pt),
                 zIndex: selected ? 99 : i,
                 label: { text: label, color: '#fff', fontWeight: '700' },
                 icon: {
@@ -119,7 +113,7 @@ export async function mountMap(
             : new lib.Marker({
                 map,
                 position,
-                title: pt.title,
+                title: stationLabel(pt),
                 zIndex: selected ? 199 : 100 + i,
                 offset: new lib.Pixel(-16, -16),
                 content: markerBody(pt, selected, color, points),
@@ -132,7 +126,7 @@ export async function mountMap(
     for (const line of lines) {
       const path = line.path.map(([a, b]) => pos(a, b))
       if (path.length < 2) continue
-      const color = line.approx ? '#938973' : '#167660'
+      const { color, width, opacity, dash } = paint(line, active)
       if (p === 'tencent') {
         objects.push(
           new lib.MultiPolyline({
@@ -140,8 +134,8 @@ export async function mountMap(
             styles: {
               route: new lib.PolylineStyle({
                 color,
-                width: 5,
-                dashArray: line.approx ? [6, 5] : undefined,
+                width,
+                dashArray: dash,
               }),
             },
             geometries: [{ id: 'route', styleId: 'route', paths: path }],
@@ -152,16 +146,34 @@ export async function mountMap(
           new lib.Polyline({
             map,
             path,
-            strokeWeight: 4,
+            strokeWeight: width,
             strokeColor: color,
-            strokeOpacity: line.approx ? 0.6 : 0.9,
+            strokeOpacity: p === 'google' && dash ? 0 : opacity,
+            ...(p === 'google' && dash
+              ? {
+                  icons: [
+                    {
+                      icon: {
+                        path: 'M 0,-1 0,1',
+                        strokeOpacity: opacity,
+                        strokeWeight: width,
+                        strokeColor: color,
+                        scale: dash[0] / 2,
+                      },
+                      offset: '0',
+                      repeat: dash[0] + dash[1] + 'px',
+                    },
+                  ],
+                }
+              : {}),
+            zIndex: line.id === active ? 90 : line.id ? 60 : 40,
             strokeStyle: line.approx ? 'dashed' : 'solid',
           }),
         )
     }
     if (!fit) return
     const view = camera(
-      points,
+      fitPath(points, lines),
       div.clientWidth,
       div.clientHeight,
       viewport(element),
@@ -169,7 +181,7 @@ export async function mountMap(
       p === 'amap',
     )
     const center = pos(view.lat, view.lng)
-    if (p === 'amap') map.setZoomAndCenter(view.zoom, center, true)
+    if (p === 'amap') map.setZoomAndCenter(view.zoom, center, false, 380)
     else {
       map.setZoom(view.zoom)
       map.setCenter(center)
@@ -177,6 +189,19 @@ export async function mountMap(
   }
   return {
     draw,
+    pixel(lat: number, lng: number) {
+      if (p === 'amap') return map.lngLatToContainer(pos(lat, lng))
+      if (p === 'tencent') return map.projectToContainer?.(pos(lat, lng))
+      const projection = map.getProjection()
+      if (!projection) return
+      const at = projection.fromLatLngToPoint(new lib.LatLng(lat, lng))
+      const center = projection.fromLatLngToPoint(map.getCenter())
+      const factor = 2 ** map.getZoom()
+      return {
+        x: div.clientWidth / 2 + (((at.x - center.x + 384) % 256) - 128) * factor,
+        y: div.clientHeight / 2 + (at.y - center.y) * factor,
+      }
+    },
     zoom(step: number) {
       map.setZoom(map.getZoom() + (step > 1 ? 1 : -1))
     },

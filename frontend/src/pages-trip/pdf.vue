@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayedStops } from '@/map/journey'
 import { computed } from 'vue'
 import dayjs from 'dayjs'
 import { useTrip } from '@/stores/trip'
@@ -80,8 +81,8 @@ function print() {
           </view>
           <view>
             {{
-              i.stops
-                .map((p) => p.address || p.name)
+              displayedStops(i)
+                .map(({ stop }) => stop.name || stop.address)
                 .filter(Boolean)
                 .join(' → ')
             }}

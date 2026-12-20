@@ -6,6 +6,7 @@ import { api, type Item, type TripDetail, type Stop } from '@/api/trips'
 import { itemType, labels, typeIcon, message, confirm } from '@/utils/ui'
 import VoyageIcon from './VoyageIcon.vue'
 import MoneyInput from './MoneyInput.vue'
+import { displayedStops } from '@/map/journey'
 import { parentOptions } from '@/stores/calendar'
 import dayjs from 'dayjs'
 const props = defineProps<{ item: Item; items: Item[]; trip: TripDetail; timed?: boolean }>()
@@ -26,6 +27,9 @@ function assign(index: number) {
 }
 const emit = defineEmits(['remove', 'move', 'reschedule', 'review'])
 const modes = ['walk', 'car', 'flight', 'train', 'high_speed_rail', 'bus', 'subway', 'ferry', 'other']
+const shownStops = computed(() => displayedStops(props.item))
+const air = computed(() => props.item.details.mode === 'flight')
+const rail = computed(() => ['train', 'high_speed_rail'].includes(props.item.details.mode || ''))
 const names = computed(() => modes.map((v) => labels[v]))
 const search = ref(-1),
   results = ref<Stop[]>([]),
@@ -43,7 +47,7 @@ watch(
   },
 )
 async function lookup(i: number) {
-  const q = props.item.stops[i].name || props.item.title
+  const q = props.item.stops[i].name || (props.item.type === 'transport' ? '' : props.item.title)
   search.value = i
   error.value = ''
   results.value = []
@@ -67,7 +71,8 @@ async function lookup(i: number) {
   }
 }
 function setStop(i: number, s: Stop) {
-  props.item.stops[i] = s
+  const original = props.item.stops[i]
+  props.item.stops[i] = { ...original, ...s, role: original.role }
   search.value = -1
   if (!props.item.title) props.item.title = s.name
   if (props.item.type === 'transport') props.item.routes = []
@@ -88,7 +93,8 @@ function changeStops(i: number, remove = false) {
   search.value = -1
   loading.value = false
   if (remove) props.item.stops.splice(i, 1)
-  else props.item.stops.splice(i, 0, { name: '', address: '' })
+  else
+    props.item.stops.splice(i, 0, { name: '', address: '', ...(air.value ? { role: 'transfer' } : {}) })
   props.item.routes = []
 }
 function unschedule() {
@@ -135,9 +141,21 @@ async function remove() {
   )
     emit('remove')
 }
-function changeMode(i: number) {
-  props.item.details.mode = modes[i]
-  props.item.routes = []
+async function changeMode(i: number) {
+  const item = props.item
+  if (item.details.mode === modes[i]) return
+  if (air.value && item.stops.some((s) => s.role === 'transfer')) {
+    if (
+      !(await confirm('更换交通方式？', '已添加的转机机场将从草稿中移除，起点和终点保留。', '更换')) ||
+      props.item !== item
+    )
+      return
+    item.stops = item.stops.filter((s) => s.role !== 'transfer')
+  }
+  generation++
+  search.value = -1
+  item.details.mode = modes[i]
+  item.routes = []
 }
 function schedule() {
   props.item.status = 'planned'
@@ -169,7 +187,11 @@ function schedule() {
     <view v-if="item.type === 'transport'" class="cols">
       <view>
         <text class="label">交通方式</text>
-        <picker :range="names" @change="changeMode(Number($event.detail.value))">
+        <picker
+          :value="modes.indexOf(item.details.mode || 'other')"
+          :range="names"
+          @change="changeMode(Number($event.detail.value))"
+        >
           <view class="field spread">
             {{ labels[item.details.mode || 'other'] }}
             <VoyageIcon name="chevron-down" />
@@ -177,7 +199,7 @@ function schedule() {
         </picker>
       </view>
       <view>
-        <text class="label">航班 / 车次</text>
+        <text class="label">{{ air ? '航班号' : rail ? '车次' : '班次' }}</text>
         <input class="field" v-model="item.details.service_number" placeholder="选填" />
       </view>
     </view>
@@ -188,7 +210,9 @@ function schedule() {
     <template v-else>
       <view class="cols">
         <view>
-          <text class="label">{{ item.type === 'lodging' ? '入住' : '开始' }}日期</text>
+          <text class="label">
+            {{ item.type === 'lodging' ? '入住' : item.type === 'transport' ? '出发' : '开始' }}日期
+          </text>
           <DateField
             :start="trip.start_date"
             :end="trip.end_date"
@@ -208,7 +232,9 @@ function schedule() {
           </picker>
         </view>
         <view>
-          <text class="label">{{ item.type === 'lodging' ? '退房' : '结束' }}日期</text>
+          <text class="label">
+            {{ item.type === 'lodging' ? '退房' : item.type === 'transport' ? '抵达' : '结束' }}日期
+          </text>
           <DateField
             :start="trip.start_date"
             :end="trip.end_date"
@@ -273,59 +299,63 @@ function schedule() {
         </view>
       </view>
     </template>
-    <view v-for="(stop, i) in item.stops" :key="i">
+    <view v-for="entry in shownStops" :key="entry.index">
       <view class="spread">
         <text class="label">
           {{
             item.type === 'transport'
-              ? i === 0
+              ? entry.index === 0
                 ? '出发地'
-                : i === item.stops.length - 1
+                : entry.index === item.stops.length - 1
                   ? '到达地'
-                  : '途经点'
+                  : '转机机场'
               : '地点'
           }}
           · {{ labels[trip.map_provider] }}
         </text>
         <button
-          v-if="item.type === 'transport' ? i > 0 && i < item.stops.length - 1 : i > 0"
+          v-if="
+            item.type === 'transport'
+              ? entry.index > 0 && entry.index < item.stops.length - 1
+              : entry.index > 0
+          "
           class="mini danger"
-          @tap="changeStops(i, true)"
+          @tap="changeStops(entry.index, true)"
         >
           移除
         </button>
       </view>
       <view class="field row">
-        <VoyageIcon name="map-pin" :size="16" :color="stop.lat != null ? '#13795b' : '#a2ada8'" />
+        <VoyageIcon name="map-pin" :size="16" :color="entry.stop.lat != null ? '#13795b' : '#a2ada8'" />
         <input
-          v-model="stop.name"
-          @input="clearCoords(i)"
+          v-model="entry.stop.name"
+          @input="clearCoords(entry.index)"
           confirm-type="search"
-          @confirm="lookup(i)"
+          @confirm="lookup(entry.index)"
           placeholder="搜索地名或手动填写"
         />
-        <button class="mini flat" @tap="lookup(i)">搜索</button>
+        <button class="mini flat" @tap="lookup(entry.index)">搜索</button>
       </view>
-      <view v-if="search === i">
+      <view v-if="search === entry.index">
         <text v-if="loading || error" class="small">{{ loading ? '查询中…' : error }}</text>
-        <view class="result click" v-for="(r, n) in results" :key="n" @tap="setStop(i, r)">
+        <view class="result click" v-for="(r, n) in results" :key="n" @tap="setStop(entry.index, r)">
           <view class="bold">{{ r.name }}</view>
           <view class="small">{{ r.address }}</view>
         </view>
       </view>
-      <input class="field address" v-model="stop.address" placeholder="详细地址（选填）" />
+      <input class="field address" v-model="entry.stop.address" placeholder="详细地址（选填）" />
       <view v-if="item.type === 'transport'" class="cols address">
-        <input class="field" v-model="stop.terminal" placeholder="航站楼" />
-        <input class="field" v-model="stop.platform" placeholder="站台 / 登机口" />
+        <input class="field" v-model="entry.stop.terminal" :placeholder="air ? '航站楼' : '候车区'" />
+        <input class="field" v-model="entry.stop.platform" :placeholder="air ? '登机口' : '站台'" />
       </view>
     </view>
     <button
-      v-if="item.type !== 'lodging' && item.stops.length < 32"
+      v-if="(item.type === 'activity' || air) && item.stops.length < 32"
       class="mini tinted"
       @tap="changeStops(item.stops.length - (item.type === 'transport' ? 1 : 0))"
     >
       <VoyageIcon name="plus" :size="15" />
-      添加{{ item.type === 'transport' ? '途经点' : '地点' }}
+      添加{{ air ? '转机机场' : '地点' }}
     </button>
     <view v-if="item.type === 'lodging'" class="cols">
       <view>
@@ -346,6 +376,41 @@ function schedule() {
         <text class="label">座位</text>
         <input class="field" v-model="item.details.seat" />
       </view>
+    </view>
+    <view v-if="item.type === 'transport' && (rail || air)" class="cols">
+      <view>
+        <text class="label">{{ air ? '舱位' : '席别' }}</text>
+        <input
+          class="field"
+          v-model="item.details.travel_class"
+          :maxlength="80"
+          :placeholder="air ? '经济舱' : '二等座'"
+        />
+      </view>
+      <view v-if="air">
+        <text class="label">行李额度</text>
+        <input
+          class="field"
+          v-model="item.details.baggage"
+          :maxlength="80"
+          placeholder="如 托运 20 kg"
+        />
+      </view>
+      <template v-else>
+        <view>
+          <text class="label">车厢</text>
+          <input class="field" v-model="item.details.carriage" :maxlength="80" placeholder="如 06" />
+        </view>
+        <view>
+          <text class="label">检票口</text>
+          <input
+            class="field"
+            v-model="item.details.check_in_gate"
+            :maxlength="80"
+            placeholder="如 3B"
+          />
+        </view>
+      </template>
     </view>
     <view>
       <text class="label">预订号</text>

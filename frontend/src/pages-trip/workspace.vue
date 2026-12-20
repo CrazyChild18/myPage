@@ -3,10 +3,12 @@ import { ref, computed, provide, nextTick, watch } from 'vue'
 import MobileCalendar from '@/components/MobileCalendar.vue'
 import DayCalendar from '@/components/DayCalendar.vue'
 import { clock, minute, insideSlot, modeNames, modeIcons, modes, type Leg } from '@/stores/calendar'
+import { displayedStops } from '@/map/journey'
 import { useLegs } from '@/stores/legs'
 import { writerKey } from '@/stores/trip'
 import { useFileUpload } from '@/utils/files'
 import ItemPhotos from '@/components/ItemPhotos.vue'
+import TransportTicket from '@/components/TransportTicket.vue'
 import RoutePlayer from '@/components/RoutePlayer.vue'
 import dayjs from 'dayjs'
 import { useItinerary } from '@/stores/itinerary'
@@ -24,6 +26,7 @@ import Editor from '@/components/Editor.vue'
 import Modal from '@/components/Modal.vue'
 const section = ref<Section>('plan')
 const frozen = ref(false)
+const touring = ref(false)
 const owner = ref('')
 const planMounted = ref(false)
 onLoad((opt) => {
@@ -70,7 +73,7 @@ const canPlay = computed(
     visible.value.filter(
       (i) =>
         i.status !== 'cancelled' &&
-        i.stops.some((s) => s.lat != null && s.lng != null && (s.lat || s.lng)),
+        displayedStops(i).some(({ stop: s }) => s.lat != null && s.lng != null && (s.lat || s.lng)),
     ).length >= 2,
 )
 const leftClosed = ref(false),
@@ -206,6 +209,24 @@ function jumpTo(item: { id: string; date: string }) {
   selectDay(item.date)
   choose(item.id, true)
 }
+const routeSummary = computed(() => {
+  const i = current.value
+  if (!i?.routes.length) return ''
+  const count = i.details.mode === 'flight' ? displayedStops(i).length : i.stops.length
+  const approx = i.routes.some((r) => r.approximate)
+  const km = (i.routes.reduce((sum, r) => sum + r.distance_m, 0) / 1000).toFixed(1)
+  const minutes = i.routes.every((r) => r.duration_s)
+    ? Math.round(i.routes.reduce((sum, r) => sum + (r.duration_s || 0), 0) / 60)
+    : 0
+  return (
+    (approx ? '估算距离' : '路线距离') +
+    ' ' +
+    km +
+    ' 公里' +
+    (minutes ? ' · 路线耗时 ' + minutes + ' 分钟' : '') +
+    (i.routes.length < count - 1 ? ' · 部分区间' : '')
+  )
+})
 const selectedCost = computed(() =>
   trip.value?.expenses.expenses.find((x) => x.item_id === active.value),
 )
@@ -606,6 +627,7 @@ function dropItem(i: number) {
             :active="active"
             :day="date"
             :connections="lines"
+            :touring="touring"
             @select="fromMap"
           />
           <view v-if="current" class="placard" :class="{ inactive: editing || !canPlay }">
@@ -629,6 +651,7 @@ function dropItem(i: number) {
               :active="active"
               :tab="tab"
               @select="choose"
+              @playing="touring = $event"
             />
           </view>
         </view>
@@ -697,6 +720,11 @@ function dropItem(i: number) {
                       添加期间安排
                     </button>
                   </view>
+                  <TransportTicket
+                    v-if="current.type === 'transport'"
+                    :item="current"
+                    :key="current.id"
+                  />
                   <ItemPhotos
                     v-if="current.photos?.length"
                     ref="gallery"
@@ -708,7 +736,7 @@ function dropItem(i: number) {
                     :busy="busy || uploading || offline"
                     @add="addPhoto"
                   />
-                  <view class="spread wrap schedule">
+                  <view v-if="current.type !== 'transport'" class="spread wrap schedule">
                     <view v-if="current.status === 'unscheduled'" class="small">日期待定</view>
                     <view v-else class="line">
                       <VoyageIcon name="clock-3" :size="16" />
@@ -741,21 +769,19 @@ function dropItem(i: number) {
                     </button>
                   </view>
                   <view class="divider" />
-                  <view v-for="(s, n) in current.stops" :key="n" class="row stop">
-                    <VoyageIcon name="map-pin" color="#28705b" />
-                    <view class="grow">
-                      <view class="bold">{{ s.name || s.city || '待补充地点' }}</view>
-                      <view class="small">{{ s.address }}</view>
-                      <text class="small">{{ s.terminal }} {{ s.platform }}</text>
+                  <template v-if="current.type !== 'transport'">
+                    <view v-for="(s, n) in current.stops" :key="n" class="row stop">
+                      <VoyageIcon name="map-pin" color="#28705b" />
+                      <view class="grow">
+                        <view class="bold">{{ s.name || s.city || '待补充地点' }}</view>
+                        <view class="small">{{ s.address }}</view>
+                        <text class="small">{{ s.terminal }} {{ s.platform }}</text>
+                      </view>
                     </view>
-                  </view>
-                  <view v-for="(r, n) in current.routes" :key="n" class="note">
-                    {{ r.approximate ? '估算直线距离' : '路线距离' }}
-                    {{ (r.distance_m / 1000).toFixed(1) }} 公里
-                    {{ r.duration_s ? ' · ' + Math.round(r.duration_s / 60) + ' 分钟' : '' }}
-                  </view>
+                  </template>
+                  <view v-if="routeSummary" class="small">{{ routeSummary }}</view>
                   <view v-if="current.description" class="notes">{{ current.description }}</view>
-                  <view v-if="current.details.service_number || current.details.room_type" class="bold">
+                  <view v-if="current.details.room_type" class="bold">
                     {{ current.details.carrier }} {{ current.details.service_number }}
                     {{ current.details.seat }} {{ current.details.room_type }}
                   </view>

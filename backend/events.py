@@ -2,6 +2,7 @@
 local date/time + IANA zone on the wire. All calls run in the caller's transaction.
 """
 
+import json
 from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -11,6 +12,7 @@ DETAILS = {
     "transport": ("mode", "carrier", "service_number", "seat", "booking_no"),
     "lodging": ("guests", "room_type", "booking_site", "booking_no"),
 }
+TICKET_FIELDS = ("carriage", "travel_class", "baggage", "check_in_gate")
 STOP_FIELDS = (
     "name",
     "address",
@@ -86,10 +88,23 @@ def validate_groups(db, tid):
         raise ValueError(f"请让「{bad['title']}」完整落在所属活动期间且用时更短，或解除归属")
 
 
+def route_pairs(item):
+    """Keep storage indexes even when a legacy flight has non-transfer stops."""
+    stops = item["stops"]
+    flight = item["details"].get("mode") == "flight"
+    indices = [
+        i
+        for i, stop in enumerate(stops)
+        if not flight or i in (0, len(stops) - 1) or stop["role"] == "transfer"
+    ]
+    return list(zip(indices, indices[1:]))
+
+
 def read(db, tid, item_id=None, *, check_times=False):
     sql = """
     SELECT i.id,i.title,i.description,i.type,i.status,i.starts_at,i.ends_at,i.timezone,i.end_timezone,
            COALESCE(i.metadata->>'onward_mode','car') AS onward_mode,
+           i.metadata->'ticket' AS ticket, i.metadata->'flight_transfers' AS flight_transfers,
            i.journey_id,i.parent_item_id,i.revision,p.day_index,p.span_end_day_index,p.sort_order,
            COALESCE(to_jsonb(a),to_jsonb(t),to_jsonb(l)) - ARRAY['item_id','revision','updated_at'] AS details,
            (SELECT jsonb_agg(to_jsonb(s) - ARRAY['item_id','revision','updated_at'] ORDER BY seq)
@@ -109,6 +124,21 @@ def read(db, tid, item_id=None, *, check_times=False):
     if check_times:
         mark_overlaps(rows)
     for r in rows:
+        ticket = r.pop("ticket")
+        transfers = r.pop("flight_transfers") or []
+        if r["type"] == "transport" and r["details"].get("mode") == "flight":
+            for seq, stop in enumerate(r["stops"] or []):
+                if stop["role"] == "stop" and seq in transfers:
+                    stop["role"] = "transfer"
+            if r["routes"]:
+                # Cached routes created before explicit transfers may include layovers.
+                pairs = set(route_pairs(r))
+                r["routes"] = [leg for leg in r["routes"] if (leg["from_stop"], leg["to_stop"]) in pairs]
+        if r["type"] == "transport":
+            if ticket:
+                r["details"].update({k: ticket[k] for k in TICKET_FIELDS if k in ticket})
+            if r["starts_at"] and r["ends_at"]:
+                r["elapsed_minutes"] = int((r["ends_at"] - r["starts_at"]).total_seconds() // 60)
         for key, prefix in (("starts_at", ""), ("ends_at", "end_")):
             ts = r.pop(key)
             local = ts.astimezone(zone(r[prefix + "timezone"])) if ts else None
@@ -189,6 +219,7 @@ def save(db, trip, raw, previous=None, *, new_id=None, legacy=False, restore=Fal
     stops = data.get("stops") or [{}]
     if not isinstance(stops, list) or len(stops) > 32 or (kind == "transport" and len(stops) < 2):
         raise ValueError("交通需填写出发与到达地点")
+    transfers = [i for i, s in enumerate(stops) if isinstance(s, dict) and s.get("role") == "transfer"]
     stops = [stop_fields(s, kind, i, len(stops)) for i, s in enumerate(stops)]
     extra = raw.get("details", {})
     if not isinstance(extra, dict) or any(
@@ -207,6 +238,13 @@ def save(db, trip, raw, previous=None, *, new_id=None, legacy=False, restore=Fal
             raise ValueError("入住人数无效")
     if kind == "transport":
         details["mode"] = details.get("mode") or "other"
+    if transfers:
+        if kind != "transport" or details["mode"] != "flight":
+            if "stops" in raw:
+                raise ValueError("仅航班可设置转机机场")
+            transfers = []
+        elif any(i == 0 or i == len(stops) - 1 or not stops[i]["name"] for i in transfers):
+            raise ValueError("请在起降机场之间填写转机机场名称")
     iid = previous["id"] if previous else new_id or "evt-" + uuid4().hex
     if data.get("parent_item_id") is not None and not isinstance(data["parent_item_id"], str):
         raise ValueError("归属安排编号无效")
@@ -235,6 +273,29 @@ def save(db, trip, raw, previous=None, *, new_id=None, legacy=False, restore=Fal
           (id,trip_id,type,title,description,status,starts_at,ends_at,timezone,end_timezone,journey_id,parent_item_id)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
             (iid, tid, kind, *fields),
+        )
+    # Preserve the event_stops role constraint and keep transfer intent separate
+    # from ordinary legacy waypoints. Recompute indices for every stop replacement.
+    if transfers or any(s.get("role") == "transfer" for s in (previous or {}).get("stops", [])):
+        db.execute(
+            """UPDATE itinerary_items SET metadata=jsonb_set(metadata,'{flight_transfers}',?::jsonb)
+            WHERE trip_id=? AND id=?""",
+            (json.dumps(transfers), tid, iid),
+        )
+    if kind == "transport" and any(key in extra for key in TICKET_FIELDS):
+        ticket = {}
+        for key in TICKET_FIELDS:
+            value = details.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, str) or len(value) > 80:
+                raise ValueError("票务信息需为 80 字以内的文本")
+            if value.strip():
+                ticket[key] = value.strip()
+        db.execute(
+            """UPDATE itinerary_items SET metadata=jsonb_set(metadata,'{ticket}',?::jsonb)
+            WHERE trip_id=? AND id=? AND (metadata->'ticket') IS DISTINCT FROM ?::jsonb""",
+            (json.dumps(ticket), tid, iid, json.dumps(ticket)),
         )
     if "onward_mode" in raw and (previous or {}).get("onward_mode", "car") != raw["onward_mode"]:
         if raw["onward_mode"] not in ("car", "walk", "transit"):
@@ -289,7 +350,7 @@ def copy_items(db, source, target, shift):
             r["journey_id"] = journeys.setdefault(r["journey_id"], uuid4().hex)
         if r["status"] != "unscheduled":
             r["status"] = "planned"
-        for k in ("booking_no", "seat"):
+        for k in ("booking_no", "seat", *TICKET_FIELDS):
             r["details"].pop(k, None)
         save(db, target, r, new_id=mapping[r["id"]], legacy=True)
 

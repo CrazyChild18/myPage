@@ -38,6 +38,12 @@
 
 替换为实际版本和行程日期。同一事务结束前，`events.validate_groups` 按 UTC 时间点检查同一行程内未删除的非餐饮活动、完整包含和时长严格递减。后者排除自引用和环。待排、住宿、越界或等长归属返回 400 并回滚。删除上级时同批解除、改挂或删除其直接子项。客户端默认保留它们并解除归属。复制整趟时重映射 ID。助手可读取归属，提案暂不开放改挂，应用和撤销也会校验最终关系。
 
+**交通票务**使用 `type=transport`。按旅程顺序提交完整的 `stops`，第一项和末项的角色由服务端决定。直飞只传两个机场。仅 `details.mode=flight` 的中间项允许 `role=transfer`，每个转机机场必须填写 `name`。例如 `[{"name":"机场甲"},{"name":"机场乙","role":"transfer"},{"name":"机场丙"}]`。删除转机时重新提交剩余站点。不传 `stops` 时保留原站点。
+
+- 旧的普通中间站保留在原数组中，航班不将它们识别为转机。航段的 `from_stop`、`to_stop` 为原数组下标，可以不连续。没有坐标的转机机场仍可保存，涉及它的两段路线均留空。历史铁路中间站只用于路线形状。
+- `details` 可传 `travel_class`、`carriage`、`check_in_gate`、`baggage`，每项为不超过 80 字的文本，空串清除。与座位、预订号一样，这些字段不随行程复制，也不传入助手上下文。起降或发到时刻完整时，顶层只读 `elapsed_minutes` 按实际时间差计算，跨时区无需前端换算。
+- 继续使用 schema v9。服务端在 `itinerary_items.metadata.ticket` 存储补充字段，在 `metadata.flight_transfers` 保存转机下标。每次替换站点都会同步更新转机信息，客户端只操作 `stops[].role`。
+
 **相邻安排交通**随出发安排保存。通过 `PUT T/itinerary` 的 `changes[].fields.onward_mode` 写入 `car`、`walk` 或 `transit`。未传沿用旧值，历史数据默认 `car`。修改时间导致顺序改变时，出发偏好随原安排保留，重新计算到新下一站的路线。交通事件内部各站之间的 `details.mode` 单独维护。
 
 `GET T/leg` 使用库内坐标与本行程服务商，不接受客户端提供的地图密钥或任意坐标。成功返回 `{available:true,provider,geometry,duration_s,distance_m}`。geometry 为 WGS84 的 `[纬度,经度]` 序列。相同服务商、方式、坐标、城市的成功结果在服务端缓存 30 分钟。查询不改变行程版本。未配置、无路线或上游暂不可用返回 `{available:false}`。同一安排、方式无效、坐标缺失返回 400，安排不属于本行程或不可见返回 404。

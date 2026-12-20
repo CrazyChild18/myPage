@@ -188,6 +188,86 @@ for title, begin, duration, city, zone, people, spots in [
                     ),
                 )
             )
+        # Illustrative tickets only. Keep the first two days stable for existing demos.
+        for offset, title_text, start_time, finish_time, ticket, stations in [
+            (
+                2,
+                "大连飞北京",
+                "09:10",
+                "10:35",
+                dict(
+                    mode="flight",
+                    service_number="CA 12XX",
+                    carrier="示例航空",
+                    seat="18A",
+                    travel_class="经济舱",
+                    baggage="托运 20 kg",
+                ),
+                [("周水子机场", 38.965, 121.54), ("北京首都机场", 40.08, 116.6)],
+            ),
+            (
+                3,
+                "北京朝阳到大连北",
+                "08:20",
+                "13:04",
+                dict(
+                    mode="high_speed_rail",
+                    service_number="G3623",
+                    travel_class="二等座",
+                    carriage="06",
+                    seat="12A",
+                    check_in_gate="3B",
+                ),
+                [
+                    ("北京朝阳站", 39.94, 116.5),
+                    ("承德南站", 40.91, 117.96),
+                    ("辽宁朝阳站", 41.55, 120.4),
+                    ("锦州北站", 41.18, 121.14),
+                    ("盘锦站", 41.18, 122.05),
+                    ("营口东站", 40.63, 122.42),
+                    ("大连北站", 39.02, 121.61),
+                ],
+            ),
+        ]:
+            stations_data = [dict(name=name, lat=lat, lng=lng) for name, lat, lng in stations]
+            if offset == 2:
+                stations_data[0].update(platform="08", terminal="国内")
+                stations_data[1].update(terminal="T3")
+            changes.append(
+                dict(
+                    op="create",
+                    fields=dict(
+                        type="transport",
+                        title=title_text,
+                        description="示例票务和站点，仅供界面体验。",
+                        date=day(begin + offset),
+                        time=start_time,
+                        end_time=finish_time,
+                        details=ticket,
+                        stops=stations_data,
+                    ),
+                )
+            )
+            for n, (name, lat, lng) in enumerate(
+                (
+                    [("景山公园", 39.925, 116.39), ("什刹海", 39.94, 116.38)]
+                    if offset == 2
+                    else [spots[0], spots[2], spots[3]]
+                )
+            ):
+                changes.append(
+                    dict(
+                        op="create",
+                        fields=dict(
+                            type="activity",
+                            title=name,
+                            date=day(begin + offset),
+                            time=f"{14 + n * 2}:30",
+                            end_time=f"{15 + n * 2}:30",
+                            stops=[dict(name=name, lat=lat, lng=lng)],
+                        ),
+                    )
+                )
     saved = write(t, "/itinerary", dict(changes=changes), "PUT")
     if city in ("大连", "京都"):
         index, filename, caption = (

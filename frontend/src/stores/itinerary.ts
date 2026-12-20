@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + '-' + Math.random().toString(36).sli
 export function editable(t: TripDetail) {
   return t.itinerary_items.map((i) => {
     const existing = t.expenses.expenses.find((e) => e.item_id === i.id)
-    const { overlaps_with, photos, ...fields } = i
+    const { overlaps_with, photos, elapsed_minutes, ...fields } = i
     return { ...clone(fields), expense: existing ? clone(existing) : expenseFor(t, itemType(i), i.date) }
   })
 }

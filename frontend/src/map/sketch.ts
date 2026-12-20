@@ -4,12 +4,12 @@ import { feature } from 'topojson-client'
 import type { Topology, GeometryCollection } from 'topojson-specification'
 import landData from 'world-atlas/land-50m.json'
 import { viewport } from './viewport'
-import type { Point, Route } from './web'
+import { paint, pointLabel, pointColor, stationLabel, fitPath, type Point, type Route } from './journey'
 const world = landData as unknown as Topology<{ land: GeometryCollection }>
 const land = feature(world, world.objects.land)
 type Coord = [number, number]
 type Located = Point & { x: number; y: number }
-const toCoord = (p: Point): Coord => [p.lng, Math.min(85, Math.max(-85, p.lat))]
+const toCoord = (p: Pick<Point, 'lng' | 'lat'>): Coord => [p.lng, Math.min(85, Math.max(-85, p.lat))]
 const radians = Math.PI / 180
 
 export function sketch(holder: HTMLElement, select: (id: string) => void) {
@@ -38,7 +38,7 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     const sum = (fn: (val: number) => number) => points.reduce((n, p) => n + fn(p.lng * radians), 0)
     const angle = Math.atan2(sum(Math.sin), sum(Math.cos)) / radians
     projection.rotate([-angle, 0]).scale(1).translate([0, 0])
-    const pixels = points.map((p) => projection(toCoord(p))!)
+    const pixels = fitPath(points, lines).map((p) => projection(toCoord(p))!)
     const xs = pixels.map((p) => p[0]),
       ys = pixels.map((p) => p[1])
     const left = Math.min(...xs),
@@ -48,7 +48,8 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     const safe = viewport(holder)
     scale = Math.min(
       Math.max(100, safe.width - 136) / (right - left || 0.0001),
-      Math.max(width <= 920 ? 26 : 100, height - (width <= 920 ? 176 : 255)) / (bottom - top || 0.0001),
+      Math.max(width <= 920 ? 26 : 100, height - (width <= 920 ? (safe.topInset ? 244 : 176) : 255)) /
+        (bottom - top || 0.0001),
       width <= 920 ? 1500000 : 350000,
     )
     x = safe.center - (scale * (left + right)) / 2
@@ -103,10 +104,19 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
         if (i) c.lineTo(px, py)
         else c.moveTo(px, py)
       })
-      c.strokeStyle = '#236c5ac7'
-      c.lineWidth = 2.5
-      c.setLineDash(line.approx ? [5, 6] : [])
+      const style = paint(line, active)
+      if (line.id) {
+        c.strokeStyle = '#ffffffc9'
+        c.lineWidth = style.width + 4
+        c.setLineDash([])
+        c.stroke()
+      }
+      c.strokeStyle = style.color
+      c.globalAlpha = style.opacity
+      c.lineWidth = style.width
+      c.setLineDash(style.dash || [])
       c.stroke()
+      c.globalAlpha = 1
     }
     const safe = viewport(holder)
     c.setLineDash([])
@@ -118,7 +128,7 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
       if (pt.x < -16 || pt.y < -16 || pt.x > width + 16 || pt.y > height + 16) continue
       c.beginPath()
       c.arc(pt.x, pt.y, chosen ? 18 : 14, 0, Math.PI * 2)
-      c.fillStyle = chosen ? '#b65333' : '#1c624e'
+      c.fillStyle = pointColor(pt, active)
       c.shadowColor = '#123b3030'
       c.shadowBlur = 6
       c.shadowOffsetY = 3
@@ -129,32 +139,46 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
       c.stroke()
       c.fillStyle = 'white'
       c.font = '600 13px system-ui,sans-serif'
-      c.fillText(String(pt.number), pt.x, pt.y + 1)
+      c.fillText(pointLabel(pt), pt.x, pt.y + 1)
     }
     const labels: { left: number; top: number; width: number }[] = []
     for (const pt of sorted.reverse()) {
       if (pt.x < 0 || pt.y < 0 || pt.x > width || pt.y > height) continue
       if (width <= 920 && height < 270 && pt.id !== active) continue
       c.font = '600 12px system-ui,sans-serif'
-      const text = pt.title.length > 14 ? pt.title.slice(0, 13) + '…' : pt.title
+      const text = stationLabel({
+        ...pt,
+        title: pt.title.length > 12 ? pt.title.slice(0, 11) + '…' : pt.title,
+      })
       const w = Math.ceil(c.measureText(text).width) + 18
+      const margin = width <= 920 ? 4 : points.some((p) => p.role) ? 38 : 4
       const left =
-          clamp(pt.x - w / 2 - safe.center + safe.width / 2, safe.width - w - (width <= 920 ? 54 : 8)) +
-          4 +
-          safe.center -
-          safe.width / 2,
-        top = pt.y < (width <= 920 ? 110 : 90) ? pt.y + 24 : pt.y - 50
-      if (
-        (width <= 920 && (top < 55 || top > height - 76)) ||
-        labels.some((r) => r.left < left + w && left < r.left + r.width && Math.abs(r.top - top) < 29) ||
-        located.some((p) => p.y > top - 15 && p.y < top + 41 && p.x > left - 15 && p.x < left + w + 15)
-      )
-        continue
+        clamp(
+          pt.x - w / 2 - safe.center + safe.width / 2 - margin,
+          safe.width - w - margin - (width <= 920 ? 50 : margin),
+        ) +
+        margin +
+        safe.center -
+        safe.width / 2
+      const top = [pt.y - 50, pt.y + 24].find((t) => {
+        if (
+          t < (width <= 920 ? (safe.topInset ? safe.topInset + 4 : 55) : 70) ||
+          t > height - (width <= 920 ? 78 : 85)
+        )
+          return false
+        if (labels.some((r) => r.left < left + w && left < r.left + r.width && Math.abs(r.top - t) < 29))
+          return false
+        return !located.some(
+          (p) => p.y > t - 15 && p.y < t + 41 && p.x > left - 15 && p.x < left + w + 15,
+        )
+      })
+      if (top === undefined) continue
       labels.push({ left, top, width: w })
       c.beginPath()
       if (c.roundRect) c.roundRect(left, top, w, 26, 7)
       else c.rect(left, top, w, 26)
-      c.fillStyle = width <= 920 && pt.id === active ? '#155844' : '#fffffff2'
+      c.fillStyle =
+        width <= 920 && pt.id === active ? (pt.role ? pointColor(pt, active) : '#155844') : '#fffffff2'
       c.fill()
       c.fillStyle = width <= 920 && pt.id === active ? '#fff' : '#204335'
       c.fillText(text, left + w / 2, top + 13.5)
@@ -203,6 +227,10 @@ export function sketch(holder: HTMLElement, select: (id: string) => void) {
     }
   }
   return {
+    pixel(lat: number, lng: number) {
+      const [x, y] = projection([lng, lat])!
+      return { x, y }
+    },
     update(next: Point[], id: string, fit: boolean, routes: Route[]) {
       lines = routes
       const selected = id !== active && located.find((p) => p.id === id)

@@ -61,7 +61,15 @@ export const typeIcon: Record<string, string> = {
 }
 export const itemIcon = (i: Item) =>
   (
-    ({ flight: 'plane', train: 'train-front', walk: 'footprints', bus: 'bus' }) as Record<string, string>
+    ({
+      flight: 'plane',
+      train: 'train-front',
+      high_speed_rail: 'train-front',
+      subway: 'train-front',
+      ferry: 'ship',
+      walk: 'footprints',
+      bus: 'bus',
+    }) as Record<string, string>
   )[i.details.mode || ''] || typeIcon[itemType(i)]
 export function cover(t: TripSummary) {
   if (t.cover_image_url?.startsWith('/uploads/')) return mediaUrl(t.cover_image_url)

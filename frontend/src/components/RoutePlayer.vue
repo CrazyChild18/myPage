@@ -1,19 +1,26 @@
 <script setup lang="ts">
 import { onUnmounted, computed, ref, watch } from 'vue'
 import { onHide } from '@dcloudio/uni-app'
+import { displayedStops } from '@/map/journey'
 import type { Item } from '@/api/trips'
 import VoyageIcon from './VoyageIcon.vue'
 const props = defineProps<{ items: Item[]; active: string; tab: string }>()
-const emit = defineEmits<{ (event: 'select', id: string): void }>()
+const emit = defineEmits<{
+  (event: 'select', id: string): void
+  (event: 'playing', value: boolean): void
+}>()
 const stops = computed(() =>
   props.items.filter(
     (item) =>
       item.status !== 'cancelled' &&
-      item.stops.some((s) => s.lat != null && s.lng != null && (s.lat !== 0 || s.lng !== 0)),
+      displayedStops(item).some(
+        ({ stop: s }) => s.lat != null && s.lng != null && (s.lat !== 0 || s.lng !== 0),
+      ),
   ),
 )
 const index = computed(() => stops.value.findIndex((i) => i.id === props.active))
 const playing = ref(false)
+watch(playing, (v) => emit('playing', v), { flush: 'sync' })
 let timer: ReturnType<typeof setTimeout> | undefined
 let target = ''
 function pause() {
@@ -57,7 +64,10 @@ watch(
 watch(() => props.tab, pause)
 watch(() => props.items, pause)
 onHide(pause)
-onUnmounted(pause)
+onUnmounted(() => {
+  pause()
+  emit('playing', false)
+})
 // #ifdef H5
 function hide() {
   if (document.hidden) pause()
