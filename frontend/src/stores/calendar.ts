@@ -168,7 +168,11 @@ export function dayLegs(items: Item[], day: string) {
       next.checkout ? to.end_time : to.time,
       next.checkout ? to.end_timezone : to.timezone,
     )
-    const gap = Number.isFinite(start + finish) ? finish - start : next.start - prev.end
+    // Only measure usable gaps. Concurrent stops have no transfer window.
+    const absolute = Number.isFinite(start + finish)
+    const departure = absolute ? start : prev.end
+    const arrival = absolute ? finish : next.start
+    const gap = arrival < departure ? null : arrival - departure
     const coords = a && b ? [a, b] : []
     return [{ from: from.id, to: to.id, mode, coords, gap, guess: a && b ? estimate(a, b, mode) : null }]
   })
@@ -176,11 +180,11 @@ export function dayLegs(items: Item[], day: string) {
 export function describeLeg(leg: ReturnType<typeof dayLegs>[number], result?: LegResult) {
   const real = !!result?.available && !!result.duration_s
   const duration = real ? Math.ceil(result!.duration_s! / 60) : leg.guess
-  const spare = duration === null ? null : leg.gap - duration
-  const status = leg.gap < 0 ? 'conflict' : spare !== null && spare < 10 ? 'tight' : ''
+  const spare = duration === null || leg.gap === null ? null : leg.gap - duration
+  const status = leg.gap === null ? 'conflict' : spare !== null && spare < 10 ? 'tight' : ''
   const note =
-    leg.gap < 0
-      ? '重叠 ' + -leg.gap + ' 分'
+    leg.gap === null
+      ? '时段重叠'
       : spare === null
         ? '缺少坐标'
         : spare < 0
@@ -304,7 +308,7 @@ export function railLinks(rows: ReturnType<typeof railLayout>, legs: Leg[], hour
       !a ||
       !b ||
       a.lane !== b.lane ||
-      leg.gap <= 0 ||
+      !leg.gap ||
       leg.gap !== b.start - a.end ||
       leg.duration === null
     )

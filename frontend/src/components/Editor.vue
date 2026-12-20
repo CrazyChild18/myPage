@@ -16,11 +16,15 @@ const options = computed(() => [
   ...choices.value.map((i) => i.time + ' – ' + i.end_time + ' ' + (i.title || '未命名活动')),
 ])
 const choice = computed(() => choices.value.findIndex((i) => i.id === props.item.parent_item_id) + 1)
-const hasChildren = computed(() => props.items.some((i) => i.parent_item_id === props.item.id))
+const children = computed(() => props.items.filter((i) => i.parent_item_id === props.item.id))
+const hasChildren = computed(() => children.value.length > 0)
+const review = computed(() =>
+  children.value.filter((child) => !parentOptions(child, [props.item]).length),
+)
 function assign(index: number) {
   props.item.parent_item_id = choices.value[index - 1]?.id || null
 }
-const emit = defineEmits(['remove', 'move', 'reschedule'])
+const emit = defineEmits(['remove', 'move', 'reschedule', 'review'])
 const modes = ['walk', 'car', 'flight', 'train', 'high_speed_rail', 'bus', 'subway', 'ferry', 'other']
 const names = computed(() => modes.map((v) => labels[v]))
 const search = ref(-1),
@@ -232,13 +236,27 @@ function schedule() {
             <VoyageIcon name="chevron-down" :size="15" />
           </view>
         </picker>
-        <button v-if="item.parent_item_id && !choice" class="flat mini" @tap="assign(0)">
-          请核对时段 · 解除归属
-        </button>
-        <view v-else class="small">归入活动后，仅与同级安排计算交通和时间重叠。</view>
+        <view v-if="item.parent_item_id && !choice" class="review">
+          请核对所属活动的时段，调整时间或解除归属。
+          <button class="mini flat" @tap="assign(0)">解除归属，保留时间</button>
+        </view>
+        <view v-else-if="parent" class="small">时间独立保存，所属活动改期时不会跟着移动。</view>
       </view>
-      <view v-if="hasChildren" class="small">
-        期间安排的时间单独保存。缩短或改期前，请同步调整期间安排或解除归属。
+      <view v-if="review.length" class="review">
+        请核对以下期间安排，时间保持不变
+        <button
+          v-for="child in review"
+          :key="child.id"
+          class="flat review-link"
+          @tap="emit('review', child)"
+        >
+          <text class="truncate grow">{{ child.title || '未命名安排' }}</text>
+          <text>{{ child.time }} – {{ child.end_time }}</text>
+          <VoyageIcon name="chevron-right" :size="15" />
+        </button>
+      </view>
+      <view v-else-if="hasChildren" class="small">
+        改期只影响当前活动，{{ children.length }} 项期间安排保留原时间。
       </view>
       <button v-if="!hasChildren" class="flat mini" @tap="unschedule">
         <VoyageIcon name="bookmark" :size="15" />
@@ -356,6 +374,23 @@ function schedule() {
   </view>
 </template>
 <style scoped>
+.review {
+  background: #fff3df;
+  border-radius: 12px;
+  color: #824417;
+  padding: 10px 12px 4px;
+  font-size: 13px;
+}
+.review button {
+  color: inherit;
+  padding: 0;
+  font-size: 13px;
+}
+.review-link {
+  width: 100%;
+  text-align: left;
+  gap: 6px;
+}
 .result {
   padding: 10px 6px;
   border-bottom: 1px solid var(--line);

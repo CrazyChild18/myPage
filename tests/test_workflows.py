@@ -721,6 +721,17 @@ class Workflows(unittest.TestCase):
         self.save(dict(op="update", id=group, fields=dict(parent_item_id=child)), status=400)
         self.assertEqual(self.bundle()["revision"], before)
 
+    def test_rescheduling_parent_preserves_child_times_and_link(self):
+        parent = self.save(CREATE)["ids"][0]
+        fields = {**FIELDS, "parent_item_id": parent, "time": "10:00", "end_time": "10:40"}
+        child = self.save(dict(op="create", fields=fields))["ids"][0]
+        self.save(dict(op="update", id=parent, fields=dict(time="09:30", end_time="12:00")))
+        self.save(dict(op="update", id=parent, fields=dict(time="10:15")), status=400)
+        items = {i["id"]: i for i in self.bundle()["itinerary_items"]}
+        self.assertEqual(items[parent]["time"], "09:30")
+        self.assertEqual(items[child]["parent_item_id"], parent)
+        self.assertEqual((items[child]["time"], items[child]["end_time"]), ("10:00", "10:40"))
+
     def test_nested_times_use_instants_and_strict_duration(self):
         parent = self.save(CREATE)["ids"][0]
         # The summer visit in Zurich runs 16:00–18:30 in Tokyo.

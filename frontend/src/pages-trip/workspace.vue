@@ -659,6 +659,7 @@ function dropItem(i: number) {
                   :trip="trip"
                   @move="shift"
                   @reschedule="reschedule"
+                  @review="jumpTo"
                   @remove="remove"
                 />
                 <view v-else class="empty">选择时间轴上的安排，或添加一项。</view>

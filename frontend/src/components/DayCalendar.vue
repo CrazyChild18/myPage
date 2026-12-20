@@ -144,13 +144,7 @@ watch(
     if (v === 'timeline') resize()
   },
 )
-const hasConflict = computed(
-  () => rows.value.some((r) => r.conflict) || props.legs.some((l) => l.gap < 0),
-)
 const summary = computed(() => {
-  const collision = props.legs.find((l) => l.gap < 0)
-  if (collision) return collision.note
-  if (hasConflict.value) return '时间冲突'
   if (!props.legs.length) return props.items.length + ' 项安排'
   const missing = props.legs.filter((l) => l.duration === null).length
   if (missing) return missing + ' 段缺坐标'
@@ -470,7 +464,7 @@ function legTap(l: Leg) {
       <view v-if="!rows.length" class="hint">当天暂无安排{{ canEdit ? '，点按时间添加' : '' }}</view>
     </view>
     <view class="calendar-foot row">
-      <text class="summary truncate grow" :class="{ warning: hasConflict }">{{ summary }}</text>
+      <text class="summary truncate grow">{{ summary }}</text>
       <button class="density" aria-label="时间缩放" @tap="densityMenu">
         <VoyageIcon name="arrow-up-down" :size="14" />
         {{ names[density - 1] }}
@@ -828,9 +822,6 @@ function legTap(l: Leg) {
   font-size: 12px;
   color: #425d56;
   font-weight: 550;
-}
-.summary.warning {
-  color: #ae3831;
 }
 .return,
 .hint {

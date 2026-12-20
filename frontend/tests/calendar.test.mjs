@@ -87,14 +87,25 @@ test('transfer uses last to first, skips cancelled stops and separates estimates
   const real = describeLeg(leg, { available: true, duration_s: 1201, geometry: leg.coords })
   assert.equal(real.spare, 9)
   assert.equal(real.real, true)
-  assert.equal(describeLeg({ ...leg, gap: -15 }).status, 'conflict')
+  const tight = describeLeg({ ...leg, gap: 0 }, { available: true, duration_s: 240 })
+  assert.equal(tight.note, '差 4 分')
   assert.equal(describeLeg(dayLegs([{ ...a, stops: [] }, b], day)[0]).duration, null)
 })
 test('trip-zone clock and cross-zone transfer use absolute time', () => {
   assert.deepEqual(localClock(new Date('2027-02-02T16:15:00Z'), 'Asia/Shanghai'), { day, minute: 15 })
   const [leg] = dayLegs([a, { ...b, timezone: 'Asia/Tokyo' }], day)
-  assert.equal(leg.gap, -30)
+  assert.equal(leg.gap, null)
+  assert.equal(describeLeg(leg).status, 'conflict')
 })
+test('overlapping stops have no transfer window or overlap minute count', () => {
+  const [leg] = dayLegs([{ ...a, end_time: '13:10' }, b], day)
+  const shown = describeLeg(leg, { available: true, duration_s: 240 })
+  assert.equal(shown.gap, null)
+  assert.equal(shown.spare, null)
+  assert.equal(shown.duration, 4)
+  assert.equal(shown.note, '时段重叠')
+})
+
 test('camera keeps the trip between the panels and wraps across the dateline', () => {
   const points = [
     { lat: 0, lng: 179 },
