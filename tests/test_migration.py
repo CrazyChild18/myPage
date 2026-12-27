@@ -133,6 +133,35 @@ class Migration(unittest.TestCase):
         self.assertEqual({f["id"] for f in files if f["purpose"] == "photo"}, {"node", "lodging"})
         self.assertEqual({f["id"] for f in files if f["purpose"] == "attachment"}, {"trip", "stay"})
 
+    def test_v10_preserves_purposes_and_allows_only_images_as_references(self):
+        with patch.object(database, "SCHEMA_MIGRATIONS", database.SCHEMA_MIGRATIONS[:-1]):
+            database.migrate_database()
+        with database.connection() as db:
+            before = db.execute("SELECT id,storage_key,purpose FROM attachments ORDER BY id").fetchall()
+        database.migrate_database()
+        database.migrate_database()
+        with database.connection() as db:
+            self.assertEqual(
+                db.execute("SELECT id,storage_key,purpose FROM attachments ORDER BY id").fetchall(),
+                before,
+            )
+            db.execute("UPDATE attachments SET purpose='reference' WHERE id='trip'")
+        with self.assertRaises(psycopg.errors.CheckViolation), database.connection() as db:
+            db.execute("UPDATE attachments SET kind='pdf' WHERE id='trip'")
+
+    def test_reference_can_link_to_retired_item_but_not_a_missing_one(self):
+        from scripts.audit_migration import report
+
+        database.migrate_database()
+        with database.connection() as db:
+            db.execute("UPDATE itinerary_items SET deleted_at=now() WHERE id='node-flight'")
+        with database.connection() as db:
+            self.assertEqual(report(db)["issues"]["orphaned_attachments"], 0)
+        with database.connection() as db:
+            db.execute("UPDATE attachments SET owner_id='missing' WHERE id='node'")
+        with database.connection() as db:
+            self.assertEqual(report(db)["issues"]["orphaned_attachments"], 1)
+
     def test_partial_upgrade_is_rolled_back(self):
         with database.connection() as db:
             db.execute("UPDATE trips SET timezone='invalid'")

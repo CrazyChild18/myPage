@@ -174,7 +174,7 @@ def save_image_variants(image, extension):
 
 
 def trip_files(db, trip_id):
-    """One ordered query for the bundle. Retain access if an item is later removed."""
+    """Keep illustrations separate from documents even while their item is removed."""
     rows = db.execute(
         """SELECT a.*, i.id AS item_id,
           EXISTS (SELECT 1 FROM expenses e WHERE e.attachment_id=a.id AND e.deleted_at IS NULL) AS is_receipt
@@ -187,15 +187,18 @@ def trip_files(db, trip_id):
         (trip_id,),
     ).fetchall()
     for row in rows:
-        if row["purpose"] == "photo" and not row["item_id"]:
+        if row["is_receipt"]:
             row["purpose"] = "attachment"
+        elif row["purpose"] == "photo" and not row["item_id"]:
+            # Leave the stored link intact so undo restores the original gallery.
+            row["purpose"] = "reference"
         yield attachment_api(row)
 
 
 @bp.get("/api/trips/<slug>/attachments")
 def list_trip_attachments(slug):
     purpose = request.args.get("purpose", "attachment")
-    if purpose not in ("attachment", "photo"):
+    if purpose not in ("attachment", "photo", "reference"):
         return jsonify(error="文件用途无效"), 400
     owner_type = request.args.get("owner_type", "").strip()
     owner_id = request.args.get("owner_id", "").strip()
@@ -328,21 +331,22 @@ def upload_trip_attachment(slug):
 @bp.put("/api/trips/<slug>/attachments/<attachment_id>")
 def change_image_purpose(slug, attachment_id):
     purpose = (request.get_json(silent=True) or {}).get("purpose")
-    if purpose not in ("attachment", "photo"):
+    if purpose not in ("attachment", "photo", "reference"):
         return jsonify(error="文件用途无效"), 400
     row = g.db.execute(
         """UPDATE attachments a SET purpose=?, updated_at=now()
-        FROM itinerary_items i
         WHERE a.trip_id=? AND a.id=? AND a.deleted_at IS NULL AND a.kind='image'
-          AND a.owner_type='itinerary_item' AND i.id=a.owner_id AND i.trip_id=a.trip_id
-          AND i.deleted_at IS NULL
+          AND a.owner_type IN ('trip','itinerary_item')
+          AND (?<>'photo' OR (a.owner_type='itinerary_item' AND EXISTS
+            (SELECT 1 FROM itinerary_items i WHERE i.id=a.owner_id AND i.trip_id=a.trip_id
+             AND i.deleted_at IS NULL)))
           AND (?='attachment' OR NOT EXISTS
             (SELECT 1 FROM expenses e WHERE e.attachment_id=a.id AND e.deleted_at IS NULL))
           RETURNING a.*""",
-        (purpose, g.trip["id"], attachment_id, purpose),
+        (purpose, g.trip["id"], attachment_id, purpose, purpose),
     ).fetchone()
     if not row:
-        return jsonify(error="找不到该安排的图片"), 404
+        return jsonify(error="图片不存在或不支持这种用途"), 404
     return jsonify(attachment_api(row))
 
 

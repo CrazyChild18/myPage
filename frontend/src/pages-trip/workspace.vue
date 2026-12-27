@@ -197,6 +197,7 @@ function createAt(at?: number, inside = '') {
 }
 provide(writerKey, write)
 const gallery = ref<InstanceType<typeof ItemPhotos>>()
+const showReferences = ref(false)
 const { selectFile, uploading } = useFileUpload(async (file) => {
   await reload()
   await nextTick()
@@ -311,7 +312,8 @@ const selectedCost = computed(() =>
 const attachments = computed(
   () =>
     trip.value?.attachments.filter(
-      (x) => x.owner_type === 'itinerary_item' && x.owner_id === active.value,
+      (x) =>
+        x.purpose === 'attachment' && x.owner_type === 'itinerary_item' && x.owner_id === active.value,
     ) || [],
 )
 const title = computed(() =>
@@ -455,6 +457,7 @@ function dropItem(i: number) {
         :conflict="conflict"
         @leave="leave"
         @assistant="assistant?.show()"
+        @references="showReferences = true"
         @edit="editSelected"
         @select="selectSection"
         @routes="routes"
@@ -1031,6 +1034,19 @@ function dropItem(i: number) {
           {{ labels[k] }}
         </button>
       </view>
+    </Modal>
+    <Modal v-if="trip && showReferences" title="参考图片" @close="showReferences = false">
+      <view v-if="trip.reference_images?.length" class="flex-col">
+        <ItemPhotos
+          :photos="trip.reference_images"
+          title="参考图片"
+          :can-edit="canEdit"
+          :is-owner="trip.role === 'owner'"
+          :busy="busy"
+        />
+        <view class="small">这些图片仅供参考。实际安排以旅行总览为准。</view>
+      </view>
+      <view v-else class="empty">没有参考图片</view>
     </Modal>
     <Assistant
       ref="assistant"

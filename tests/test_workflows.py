@@ -301,7 +301,60 @@ class Workflows(unittest.TestCase):
         self.write(path, {}, "DELETE")
         self.assertEqual(photos()[first], [b["id"]])
         self.save(dict(op="delete", id=second))
-        self.assertIn(c["id"], [f["id"] for f in self.bundle()["attachments"]])
+        retired = self.bundle()
+        self.assertEqual(retired["attachments"], [ticket, pdf])
+        self.assertEqual([f["id"] for f in retired["reference_images"]], [c["id"]])
+        self.assertEqual(self.owner.get(self.path + "/attachments").json, [ticket, pdf])
+        self.assertEqual(
+            self.owner.get(self.path + "/attachments?purpose=reference").json,
+            retired["reference_images"],
+        )
+        self.write("/attachments/" + c["id"], dict(purpose="photo"), "PUT", 404)
+        self.write("/attachments/" + pdf["id"], dict(purpose="reference"), "PUT", 404)
+        self.save(dict(op="delete", id=first))
+        self.assertEqual(self.bundle()["attachments"], [ticket, pdf])
+
+    def test_travel_documents_never_become_automatic_covers(self):
+        buf = BytesIO()
+        Image.new("RGB", (32, 48), "teal").save(buf, format="PNG")
+        ticket = self.upload(BytesIO(buf.getvalue()), "确认单.png", purpose="attachment")
+        art = self.upload(BytesIO(buf.getvalue()), "沿途风景.png", purpose="attachment")
+        self.assertEqual(self.bundle()["cover_image_url"], "")
+        self.write("", dict(cover_attachment_id=ticket["id"]), "PUT", 400)
+        path = "/attachments/" + art["id"]
+        self.write(path, dict(purpose="photo"), "PUT", 404)
+        self.write(path, dict(purpose="reference"), "PUT")
+        trip = self.bundle()
+        self.assertEqual(trip["attachments"], [ticket])
+        self.assertEqual(trip["reference_images"][0]["url"], art["url"])
+        self.assertEqual(trip["cover_image_url"], "")
+        self.write("", dict(cover_attachment_id=art["id"]), "PUT")
+        self.assertEqual(self.bundle()["cover_image_url"], art["url"])
+        response = self.owner.get(ticket["url"] + "?download=1")
+        self.assertEqual(response.data, buf.getvalue())
+        response.close()
+        self.write(path, dict(purpose="attachment"), "PUT")
+        self.assertEqual(self.bundle()["reference_images"], [])
+        self.assertEqual(self.bundle()["cover_image_url"], "")
+
+    def test_display_picture_can_be_archived_without_hiding_a_receipt(self):
+        iid = self.save(dict(op="create", fields={**FIELDS, "expense": {"amount": "12"}}))["ids"][0]
+        target = dict(owner_type="itinerary_item", owner_id=iid)
+        buf = BytesIO()
+        Image.new("RGB", (46, 50), "teal").save(buf, format="JPEG")
+        receipt = self.upload(BytesIO(buf.getvalue()), "收据.jpg", purpose="attachment", **target)
+        art = self.upload(buf, "景点.jpg", purpose="photo", **target)
+        from backend.database import connection
+
+        with connection() as db:
+            db.execute("UPDATE expenses SET attachment_id=? WHERE item_id=?", (receipt["id"], iid))
+        self.write("/attachments/" + receipt["id"], dict(purpose="reference"), "PUT", 404)
+        self.write("/attachments/" + art["id"], dict(purpose="reference"), "PUT")
+        trip = self.bundle()
+        self.assertEqual(trip["itinerary_items"][0]["photos"], [])
+        self.assertEqual([f["id"] for f in trip["reference_images"]], [art["id"]])
+        self.assertEqual([f["id"] for f in trip["attachments"]], [receipt["id"]])
+        self.assertTrue(trip["attachments"][0]["is_receipt"])
 
     def test_attachment_access(self):
         doc = PdfWriter()

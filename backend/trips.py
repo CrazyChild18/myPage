@@ -246,10 +246,13 @@ def get_trip_bundle(slug):
         result["checklist"] = serialize_checklist(db, slug)
         result["expenses"] = list_expenses_payload(db, slug)
         result["attachments"] = []
+        result["reference_images"] = []
         photos = {i["id"]: i.setdefault("photos", []) for i in result["itinerary_items"]}
         for file in trip_files(db, trip["id"]):
             if file["purpose"] == "photo":
                 photos[file["owner_id"]].append(file)
+            elif file["purpose"] == "reference":
+                result["reference_images"].append(file)
             else:
                 result["attachments"].append(file)
         result["revision"] = revision
@@ -300,9 +303,12 @@ def summaries(db, tid=None):
         f"""SELECT root.*,{LIST_REVISION_SQL} AS bundle_revision,
         (SELECT count(*) FROM itinerary_items WHERE trip_id=root.id AND deleted_at IS NULL) AS node_count,
         (SELECT coalesce(sum(base_amount),0) FROM expenses WHERE trip_id=root.id AND deleted_at IS NULL) AS total,
-        (SELECT storage_key FROM attachments WHERE trip_id=root.id AND deleted_at IS NULL AND kind='image'
-         AND (id=root.cover_attachment_id OR owner_type='trip' OR purpose='photo')
-         ORDER BY (id=root.cover_attachment_id) DESC, (owner_type='trip') DESC,sort_order,created_at LIMIT 1) AS cover,
+        (SELECT a.storage_key FROM attachments a WHERE a.trip_id=root.id AND a.deleted_at IS NULL
+         AND a.kind='image' AND a.purpose<>'attachment'
+         AND (a.id=root.cover_attachment_id OR (a.purpose='photo' AND EXISTS
+              (SELECT 1 FROM itinerary_items i WHERE i.id=a.owner_id AND i.trip_id=root.id AND i.deleted_at IS NULL)))
+         AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.attachment_id=a.id AND e.deleted_at IS NULL)
+         ORDER BY (a.id=root.cover_attachment_id) IS TRUE DESC,a.sort_order,a.created_at,a.id LIMIT 1) AS cover,
         ARRAY(SELECT DISTINCT s.city FROM event_stops s JOIN itinerary_items i ON i.id=s.item_id
                WHERE i.trip_id=root.id AND i.deleted_at IS NULL AND s.city<>'' ORDER BY s.city LIMIT 6) AS cities,
         (SELECT ARRAY[s.lng, s.lat] FROM event_stops s JOIN itinerary_items i ON i.id=s.item_id
@@ -382,13 +388,16 @@ def configure_trip(slug):
     tid = trip["id"]
     cover = item.get("cover_attachment_id") or None
     if (
-        cover
+        "cover_attachment_id" in data
+        and cover
         and not db.execute(
-            "SELECT 1 FROM attachments WHERE trip_id=? AND id=? AND kind='image' AND deleted_at IS NULL",
+            """SELECT 1 FROM attachments a WHERE a.trip_id=? AND a.id=? AND a.kind='image'
+            AND a.deleted_at IS NULL AND a.purpose<>'attachment' AND NOT EXISTS
+              (SELECT 1 FROM expenses e WHERE e.attachment_id=a.id AND e.deleted_at IS NULL)""",
             (tid, cover),
         ).fetchone()
     ):
-        raise ValueError("请选择当前行程的图片")
+        raise ValueError("请从当前行程的展示图或参考图片中选择封面")
     db.execute(
         """UPDATE trips SET title=?,origin=?,start_date=?,end_date=?,timezone=?,map_provider=?,status=?,
         coord_system=?,summary=?,car=?,cover_attachment_id=? WHERE id=?""",

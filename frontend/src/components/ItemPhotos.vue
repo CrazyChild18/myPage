@@ -18,6 +18,7 @@ const emit = defineEmits(['add'])
 const write = useWriter()
 const index = ref(0)
 const current = computed(() => props.photos[index.value])
+const reference = computed(() => current.value?.purpose === 'reference')
 const { failed, source, load } = usePhotoSources(() => props.photos)
 
 function showPhoto(id: string) {
@@ -48,7 +49,7 @@ function actions() {
   const file = current.value
   const path = '/attachments/' + file.id
   const options: [string, () => void][] = []
-  if (props.canEdit) options.push(['添加展示图', () => emit('add')])
+  if (props.canEdit && !reference.value) options.push(['添加展示图', () => emit('add')])
   options.push(['下载图片', () => viewFile(file, true)])
   if (props.isOwner)
     options.push([
@@ -58,22 +59,24 @@ function actions() {
       },
     ])
   if (props.canEdit) {
+    if (!reference.value)
+      options.push([
+        '移至参考图片',
+        async () => {
+          if (await write(path, 'PUT', { purpose: 'reference' })) toast('已移至「更多」中的参考图片')
+        },
+      ])
     options.push([
-      '移至附件',
+      '改为票据附件',
       async () => {
-        if (await write(path, 'PUT', { purpose: 'attachment' })) toast('已移至此安排的附件')
+        if (await confirm('移入旅行附件？', '仅用于订单、确认单等需要在旅途中出示的文件。', '移入附件'))
+          if (await write(path, 'PUT', { purpose: 'attachment' })) toast('已移入旅行附件')
       },
     ])
     options.push([
-      '删除展示图',
+      reference.value ? '删除参考图片' : '删除展示图',
       async () => {
-        if (
-          await confirm(
-            '删除这张展示图？',
-            '将从「' + props.title + '」中删除图片及原件。仅需更改用途可选择「移至附件」。',
-            '删除',
-          )
-        )
+        if (await confirm('删除这张图片？', '将从「' + props.title + '」中删除图片及原件。', '删除'))
           await write(path, 'DELETE')
       },
     ])
@@ -85,7 +88,7 @@ function actions() {
 }
 </script>
 <template>
-  <view v-if="current" class="gallery">
+  <view v-if="current" class="gallery" :class="{ reference }">
     <swiper
       class="album"
       :current="index"
@@ -101,13 +104,13 @@ function actions() {
         <button
           v-else
           class="frame"
-          :aria-label="'放大查看' + title + '第' + (i + 1) + '张展示图'"
+          :aria-label="'放大查看' + title + '第' + (i + 1) + '张图片'"
           @tap="preview(file)"
         >
           <image
             v-if="source(file)"
             class="photo"
-            mode="aspectFill"
+            :mode="reference ? 'aspectFit' : 'aspectFill'"
             :src="source(file)"
             @error="failed[file.id] = true"
           />
@@ -136,7 +139,9 @@ function actions() {
       <VoyageIcon name="expand" :size="16" />
     </button>
   </view>
-  <view v-if="current?.caption" class="caption small">{{ current.caption }}</view>
+  <view v-if="current && (current.caption || reference)" class="caption small">
+    {{ current.caption || current.original_name }}
+  </view>
 </template>
 <style scoped>
 .gallery {
@@ -147,6 +152,9 @@ function actions() {
 }
 .album {
   height: clamp(154px, 12.5vw, 228px);
+}
+.reference .album {
+  height: min(52vh, 460px);
 }
 .gallery .frame,
 .photo {

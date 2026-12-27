@@ -61,19 +61,21 @@ def report(db):
             WHERE e.deleted_at IS NULL AND t.deleted_at IS NULL AND e.item_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM itinerary_items i WHERE e.item_type='itinerary_item'
             AND i.id=e.item_id AND i.trip_id=e.trip_id AND i.deleted_at IS NULL)""")
+        # In v10 a removed item's pictures remain available as references for undo.
+        retained = "OR a.purpose IN ('photo','reference')" if version >= 10 else ""
         issues["orphaned_attachments"] = (
-            count("""SELECT 1 FROM attachments a JOIN trips t ON t.id=a.trip_id
+            count(f"""SELECT 1 FROM attachments a JOIN trips t ON t.id=a.trip_id
             WHERE a.deleted_at IS NULL AND t.deleted_at IS NULL AND NOT (
              (a.owner_type='trip' AND a.owner_id=a.trip_id)
              OR (a.owner_type='itinerary_item' AND EXISTS(SELECT 1 FROM itinerary_items i
-                 WHERE i.id=a.owner_id AND i.trip_id=a.trip_id AND i.deleted_at IS NULL))
+                 WHERE i.id=a.owner_id AND i.trip_id=a.trip_id AND (i.deleted_at IS NULL {retained})))
              OR (a.owner_type='expense' AND EXISTS(SELECT 1 FROM expenses e
                  WHERE e.id=a.owner_id AND e.trip_id=a.trip_id AND e.deleted_at IS NULL)))""")
         )
     if version >= 9:
         issues["misclassified_receipts"] = count("""SELECT 1 FROM attachments a
             JOIN expenses e ON e.attachment_id=a.id
-            WHERE a.purpose='photo' AND a.deleted_at IS NULL AND e.deleted_at IS NULL""")
+            WHERE a.purpose<>'attachment' AND a.deleted_at IS NULL AND e.deleted_at IS NULL""")
     return dict(version=version, totals=totals, issues=issues)
 
 

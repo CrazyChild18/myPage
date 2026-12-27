@@ -21,12 +21,15 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (e: 'select', section: Section): void
-  (e: 'leave' | 'edit' | 'cancel' | 'save' | 'routes' | 'refresh' | 'assistant'): void
+  (e: 'leave' | 'edit' | 'cancel' | 'save' | 'routes' | 'refresh' | 'assistant' | 'references'): void
 }>()
 const actions = computed(() => [
   { key: 'settings', icon: 'users', label: '成员与行程设置' },
   { key: 'new', icon: 'copy', label: '复制行程' },
   { key: 'pdf', icon: 'file-down', label: '完整行程 PDF' },
+  ...(props.trip?.reference_images?.length
+    ? [{ key: 'references', icon: 'image', label: '参考图片 · ' + props.trip.reference_images.length }]
+    : []),
   ...(props.canEdit ? [{ key: 'routes', icon: 'route', label: '重新计算交通路线' }] : []),
   { key: 'refresh', icon: 'refresh-cw', label: '刷新行程' },
 ])
@@ -58,6 +61,7 @@ function run(key: string) {
   close()
   if (!props.trip || props.busy) return
   if (key === 'routes') emit('routes')
+  else if (key === 'references') emit('references')
   else if (key === 'refresh') emit('refresh')
   else open(key, props.trip.slug)
 }

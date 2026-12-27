@@ -42,7 +42,7 @@
 
 - 旧的普通中间站保留在原数组中，航班不将它们识别为转机。航段的 `from_stop`、`to_stop` 为原数组下标，可以不连续。没有坐标的转机机场仍可保存，涉及它的两段路线均留空。历史铁路中间站只用于路线形状。
 - `details` 可传 `travel_class`、`carriage`、`check_in_gate`、`baggage`，每项为不超过 80 字的文本，空串清除。与座位、预订号一样，这些字段不随行程复制，也不传入助手上下文。起降或发到时刻完整时，顶层只读 `elapsed_minutes` 按实际时间差计算，跨时区无需前端换算。
-- 继续使用 schema v9。服务端在 `itinerary_items.metadata.ticket` 存储补充字段，在 `metadata.flight_transfers` 保存转机下标。每次替换站点都会同步更新转机信息，客户端只操作 `stops[].role`。
+- 车票字段沿用 schema v9 的存储方式。服务端在 `itinerary_items.metadata.ticket` 存储补充字段，在 `metadata.flight_transfers` 保存转机下标。每次替换站点都会同步更新转机信息，客户端只操作 `stops[].role`。
 
 **相邻安排交通**随出发安排保存。通过 `PUT T/itinerary` 的 `changes[].fields.onward_mode` 写入 `car`、`walk` 或 `transit`。未传沿用旧值，历史数据默认 `car`。修改时间导致顺序改变时，出发偏好随原安排保留，重新计算到新下一站的路线。交通事件内部各站之间的 `details.mode` 单独维护。
 
@@ -85,11 +85,11 @@
 | `T/checklist` | GET 整份清单。`/items` POST title、category、member_ids、notes、due_date。`/items/{id}` PUT、DELETE，`/items/{id}/members/{member_id}` PUT confirmed 布尔值 |
 | `T/expenses` | GET 账本和汇总，POST 其他消费，`/{id}` PUT、DELETE。项目金额走 itinerary。传 title、amount、currency、spent_date，可传 category_id、exchange_rate、notes |
 | `T/expense-categories` | GET、POST，`/{id}` PUT、DELETE |
-| `T/attachments` | GET 默认资料附件，`?purpose=photo` 查展示图，可叠加 owner_type 和 owner_id。POST multipart 传 file、owner_type、owner_id、purpose、expected_revision。只有 itinerary_item 的图片可用 photo，省略 purpose 时这类图片默认 photo，其余默认 attachment |
-| `T/attachments/{id}` | PUT 传 purpose 和 expected_revision，在 photo 和 attachment 间切换。仅支持有效安排下的图片，绑定费用的收据不可移为展示图。DELETE 删除文件，同样需要版本 |
+| `T/attachments` | GET 默认资料附件，`?purpose=photo` 查展示图，`?purpose=reference` 查参考图，可叠加 owner_type 和 owner_id。POST multipart 传 file、owner_type、owner_id、purpose、expected_revision。只有 itinerary_item 的图片可用 photo，省略 purpose 时这类图片默认 photo，其余默认 attachment |
+| `T/attachments/{id}` | PUT 传 purpose 和 expected_revision，行程或安排下的图片可改为 reference 或 attachment。改为 photo 必须关联当前行程的有效安排。费用收据只能用作附件。DELETE 删除文件，同样需要版本 |
 | `/uploads/{path}` | 按行程权限读取。加 `?download=1` 下载。有原件的新图片优先返回原件 |
 | `T/assistant`、`/api/assistant` | 会话、生成、提案确认和撤销见 [DSH 接口](ASSISTANT.md) |
 
-从 v9 开始，`bundle.itinerary_items[].photos` 为该安排的有序展示图数组，无图片返回空数组。旧节点封面优先。顶层 `attachments` 只含资料附件。两处复用文件元数据，包括 id、url、caption、purpose、is_receipt 等。上传展示图需先保存安排获取 ID。从附件页上传的票据截图应显式传 `purpose=attachment`。切换用途保留原文件和 ID，写成功后重新取整包。
+从 v9 开始，`bundle.itinerary_items[].photos` 为该安排的有序展示图数组，无图片返回空数组。旧节点封面优先。顶层 `attachments` 只含资料附件。v10 的 `reference_images` 收纳参考图片和已移除安排的展示图。恢复安排后，原展示图自动归位。三处复用文件元数据，包括 id、url、caption、purpose、is_receipt 等。上传展示图需先保存安排获取 ID。从附件页上传的票据截图应显式传 `purpose=attachment`。切换用途保留原文件和 ID，写成功后重新取整包。
 
 实际可执行请求样例在 [工作流测试](../tests/test_workflows.py) 和 [本地预览冒烟](../scripts/preview.py) 中。

@@ -120,7 +120,7 @@ export interface ChecklistItem {
 }
 export interface Attachment {
   id: string
-  purpose: 'photo' | 'attachment'
+  purpose: 'photo' | 'attachment' | 'reference'
   is_receipt: boolean
   kind: string
   owner_type: string
@@ -145,6 +145,7 @@ export interface Bucket {
 export interface TripDetail extends TripSummary {
   itinerary_items: Item[]
   attachments: Attachment[]
+  reference_images?: Attachment[]
   checklist: { items: ChecklistItem[] }
   expenses: {
     expenses: Expense[]

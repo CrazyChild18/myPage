@@ -28,15 +28,14 @@ const options = computed(() => [
 ])
 const target = computed(() => options.value.find((o) => o.id === owner.value) || options.value[0])
 const files = computed(() =>
-  props.trip.attachments.filter((f) => !owner.value || f.owner_id === owner.value),
+  props.trip.attachments.filter(
+    (f) => f.purpose === 'attachment' && (!owner.value || f.owner_id === owner.value),
+  ),
 )
 const itemIds = computed(() => new Set(props.trip.itinerary_items.map((i) => i.id)))
 const label = (f: Attachment) => options.value.find((o) => o.id === f.owner_id)?.title || '行程资料'
 const { selectFile, uploading } = useFileUpload(() => emit('refresh'))
 watch([preview, uploading], () => emit('freeze', !!preview.value || uploading.value))
-async function showOnItem(file: Attachment) {
-  if (await write('/attachments/' + file.id, 'PUT', { purpose: 'photo' })) toast('已移至安排详情')
-}
 function previewFile(file: Attachment) {
   viewFile(file, false, (pdf) => (preview.value = pdf))
 }
@@ -44,14 +43,35 @@ async function remove(file: Attachment) {
   if (await confirm('删除附件？', file.original_name, '删除'))
     await write('/attachments/' + file.id, 'DELETE')
 }
-async function makeCover(file: Attachment) {
-  if (await write('', 'PUT', { cover_attachment_id: file.id })) toast('封面已更新')
+function actions(file: Attachment) {
+  if (!props.canEdit || props.busy || uploading.value) return
+  const options: [string, () => void][] = []
+  const move = async (purpose: 'photo' | 'reference') => {
+    if (await write('/attachments/' + file.id, 'PUT', { purpose }))
+      toast(purpose === 'photo' ? '已移至安排详情' : '已移至「更多」中的参考图片')
+  }
+  if (file.kind === 'image' && !file.is_receipt) {
+    if (file.owner_type === 'itinerary_item' && itemIds.value.has(file.owner_id))
+      options.push(['移至安排展示图', () => move('photo')])
+    if (file.owner_type === 'trip' || file.owner_type === 'itinerary_item')
+      options.push(['移至参考图片', () => move('reference')])
+  }
+  options.push(['删除附件', () => remove(file)])
+  uni.showActionSheet({
+    itemList: options.map(([name]) => name),
+    success: ({ tapIndex }) => options[tapIndex][1](),
+  })
+}
+function size(bytes: number) {
+  if (!bytes) return ''
+  if (bytes < 1024 * 1024) return Math.ceil(bytes / 1024) + ' KB'
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
 }
 </script>
 <template>
-  <view class="block flex-col">
+  <view class="block flex-col documents">
     <view class="spread">
-      <view class="subhead">旅行附件 · {{ files.length }}</view>
+      <view class="subhead">旅行附件 · {{ files.length }} 份</view>
       <button
         v-if="canEdit"
         class="primary"
@@ -68,77 +88,59 @@ async function makeCover(file: Attachment) {
         <VoyageIcon name="chevron-down" />
       </view>
     </picker>
-    <view v-if="canEdit" class="small">
-      图片或 PDF，单个文件不超过 20 MB。{{
-        target.type === 'itinerary_item'
-          ? '此处存放票据等资料。安排展示图可在「安排详情」中添加。'
-          : owner
-            ? '将上传到当前所选项目。'
-            : '默认保存到行程资料，也可先选择具体安排或费用。'
-      }}
+    <view class="small">
+      订单、确认单和票据可在这里查看或下载。
+      <text v-if="canEdit">支持图片和 PDF，每份不超过 20 MB。</text>
     </view>
     <view v-if="!files.length" class="empty">
       <VoyageIcon name="folder-open" :size="30" />
-      还没有附件
+      {{ owner ? '这里还没有附件' : '还没有旅行附件' }}
     </view>
-    <view class="file-grid">
-      <view v-for="file in files" :key="file.id" class="file">
-        <view class="click" @tap="previewFile(file)">
-          <!-- #ifdef H5 -->
-          <image
-            v-if="file.kind === 'image'"
-            class="thumb"
-            lazy-load
-            mode="aspectFill"
-            :src="mediaUrl(file.url)"
-          />
-          <view v-else class="thumb center">
-            <VoyageIcon name="file-text" :size="34" />
-            {{ file.page_count ? file.page_count + ' 页' : file.kind }}
+    <view v-else class="file-list">
+      <view v-for="file in files" :key="file.id" class="document">
+        <button
+          class="preview"
+          role="button"
+          tabindex="0"
+          :aria-label="'查看' + file.original_name"
+          @tap="previewFile(file)"
+          @keydown.enter.space.prevent="previewFile(file)"
+        >
+          <view class="file-icon" :class="{ pdf: file.kind === 'pdf' }">
+            <VoyageIcon :name="file.kind === 'image' ? 'image' : 'file-text'" :size="22" />
           </view>
-          <!-- #endif -->
-          <!-- #ifndef H5 -->
-          <view class="thumb center">
-            <VoyageIcon :name="file.kind === 'image' ? 'image' : 'file-text'" :size="34" />
+          <view class="grow">
+            <view class="file-title bold">{{ file.original_name || '未命名文件' }}</view>
+            <view class="small metadata">
+              {{ label(file) }}
+              <text v-if="file.page_count">· {{ file.page_count }} 页</text>
+              <text v-if="file.size_bytes">· {{ size(file.size_bytes) }}</text>
+            </view>
           </view>
-          <!-- #endif -->
-          <view class="file-title bold truncate">{{ file.original_name }}</view>
-          <view class="small truncate">{{ label(file) }}</view>
-        </view>
-        <view class="row wrap">
+        </button>
+        <view class="actions">
           <button
-            v-if="
-              canEdit &&
-              file.owner_type === 'itinerary_item' &&
-              file.kind === 'image' &&
-              !file.is_receipt &&
-              itemIds.has(file.owner_id)
-            "
-            class="mini flat"
-            :disabled="busy || uploading"
-            @tap="showOnItem(file)"
+            class="tinted download"
+            role="button"
+            tabindex="0"
+            :aria-label="'下载' + file.original_name"
+            @tap="viewFile(file, true)"
+            @keydown.enter.space.prevent="viewFile(file, true)"
           >
-            移至展示图
-          </button>
-          <button
-            v-if="trip.role === 'owner' && file.kind === 'image'"
-            class="mini flat"
-            @tap="makeCover(file)"
-          >
-            {{ trip.cover_attachment_id === file.id ? '当前封面' : '设为封面' }}
-          </button>
-          <view class="grow" />
-          <button class="icon-btn" aria-label="下载附件" @tap="viewFile(file, true)">
             <VoyageIcon name="download" :size="17" />
+            下载
           </button>
           <button
-            class="icon-btn danger"
             v-if="canEdit"
-            aria-label="删除附件"
-            :disabled="busy"
-            @tap="remove(file)"
+            class="icon-btn"
+            role="button"
+            tabindex="0"
+            :aria-label="file.original_name + '的更多操作'"
+            :disabled="busy || uploading"
+            @tap="actions(file)"
+            @keydown.enter.space.prevent="actions(file)"
           >
-            <VoyageIcon name="trash-2" :size="17" />
+            <VoyageIcon name="ellipsis" />
           </button>
         </view>
       </view>
@@ -158,49 +160,89 @@ async function makeCover(file: Attachment) {
   </view>
 </template>
 <style scoped>
-.file-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 18px;
+.documents {
+  max-width: 920px;
+  margin: 0 auto;
 }
-.file {
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  overflow: hidden;
-  padding: 10px;
-  min-width: 0;
+.file-list {
+  border-top: 1px solid var(--line);
 }
-.thumb {
-  width: 100%;
-  height: 158px;
+.document,
+.actions {
   display: flex;
-  background: #edf3ee;
-  color: var(--teal);
-  border-radius: 10px;
-  margin-bottom: 10px;
+  align-items: center;
+  gap: 8px;
+}
+.document {
+  padding: 12px 0;
+}
+.document + .document {
+  border-top: 1px solid var(--line);
+}
+.preview {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 13px;
+  padding: 4px;
+  text-align: left;
+  white-space: normal;
+  height: auto;
+  line-height: 1.5;
 }
 .file-title {
-  font-size: 14px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
 }
-
-/* #ifdef H5 */
-@media (min-width: 921px) {
-  .file {
-    padding: 9px;
-    border-radius: 19px;
-    border-color: var(--hairline);
-    transition: background-color 0.16s ease-out;
-  }
-  .file:hover {
-    background: #f4f8f6;
-  }
-  .thumb {
-    border-radius: 13px;
-    background: #eef4f1;
-  }
-  .file-title {
-    font-size: 15px;
+.metadata {
+  margin-top: 3px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.file-icon {
+  flex: none;
+  width: 44px;
+  height: 48px;
+  border-radius: 12px;
+  color: var(--teal);
+  background: #eef5f0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pdf {
+  color: #a34625;
+  background: #fff0e9;
+}
+.download {
+  gap: 6px;
+  padding: 0 14px;
+}
+@media (hover: hover) {
+  .preview:hover {
+    background: #f5f8f6;
   }
 }
-/* #endif */
+@media (max-width: 600px) {
+  .preview {
+    padding: 0;
+    gap: 8px;
+  }
+  .file-icon {
+    width: 34px;
+    height: 40px;
+    border-radius: 9px;
+  }
+  .actions {
+    gap: 0;
+  }
+  .download {
+    gap: 4px;
+    padding: 0 9px;
+    font-size: 13px;
+  }
+  .metadata {
+    font-size: 12px;
+  }
+}
 </style>

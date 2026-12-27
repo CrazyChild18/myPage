@@ -14,7 +14,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ (e: 'open', day: string, id?: string, to?: string): void }>()
 const phone = computed(() => props.width <= 920)
-const compact = ref(false)
 const current = ref(0)
 const target = ref('')
 const owner = getCurrentInstance()?.proxy
@@ -98,17 +97,10 @@ async function jump(index: number) {
   current.value = index
   target.value = 'agenda-day-' + index
 }
-async function toggleDensity() {
-  const index = current.value
-  compact.value = !compact.value
-  await nextTick()
-  measure()
-  jump(index)
-}
 </script>
 
 <template>
-  <view v-show="shown" class="reader" :class="{ compact }">
+  <view v-show="shown" class="reader">
     <view class="index">
       <view v-if="!phone" class="intro">
         <view class="heading">旅行总览</view>
@@ -138,17 +130,6 @@ async function toggleDensity() {
           <text v-if="!phone" class="amount">{{ group.rows.length }}</text>
         </button>
       </scroll-view>
-      <button
-        class="density"
-        role="button"
-        tabindex="0"
-        :aria-label="compact ? '详细显示' : '精简显示'"
-        @tap="toggleDensity"
-        @keydown.enter.space.prevent="toggleDensity"
-      >
-        <VoyageIcon :name="compact ? 'calendar-days' : 'list-ordered'" :size="16" />
-        {{ compact ? '详细' : '精简' }}{{ phone ? '' : '显示' }}
-      </button>
     </view>
     <scroll-view
       scroll-y
@@ -187,12 +168,12 @@ async function toggleDensity() {
             >
               <view class="times">
                 <text>{{ row.start }}</text>
-                <text v-if="row.end && (!compact || !row.end.includes(':'))" class="end">
+                <text v-if="row.end" class="end">
                   {{ row.end }}
                 </text>
               </view>
               <view :class="['symbol', itemType(row.item)]">
-                <VoyageIcon :name="itemIcon(row.item)" :size="compact ? 14 : 16" />
+                <VoyageIcon :name="itemIcon(row.item)" :size="16" />
               </view>
               <view class="body">
                 <view class="title">
@@ -200,12 +181,12 @@ async function toggleDensity() {
                   <text class="name">{{ row.item.title || '未命名安排' }}</text>
                 </view>
                 <view v-if="row.context" class="context">属于 {{ row.context }}</view>
-                <view v-if="row.note && !compact" class="context">{{ row.note }}</view>
+                <view v-if="row.note" class="context">{{ row.note }}</view>
               </view>
               <view class="chevron"><VoyageIcon name="chevron-right" :size="16" color="#82938b" /></view>
             </button>
             <button
-              v-if="!compact && row.leg"
+              v-if="row.leg"
               class="connection"
               role="button"
               tabindex="0"
@@ -282,13 +263,6 @@ async function toggleDensity() {
 }
 .selected text {
   color: inherit;
-}
-.density {
-  align-self: flex-start;
-  margin-top: 12px;
-  color: var(--teal);
-  padding: 0 12px;
-  font-size: 13px;
 }
 .agenda {
   flex: 1;
@@ -445,27 +419,11 @@ async function toggleDensity() {
   color: var(--soft);
   padding: 16px 0;
 }
-.compact {
-  --marker: 24px;
-  .entry {
-    padding: 10px 4px 10px 0;
-    min-height: 44px;
-  }
-  .body,
-  .times {
-    margin-top: 0;
-    padding-top: 0;
-  }
-  .stop:not(:last-child)::before {
-    top: 22px;
-  }
-}
 @media (hover: hover) {
   .entry:hover,
   .key:not(.selected):hover,
   .connection:hover,
-  .route:hover,
-  .density:hover {
+  .route:hover {
     background: #f0f6f2;
     color: var(--teal);
   }
@@ -504,11 +462,6 @@ async function toggleDensity() {
   .selected {
     background: none;
     border-bottom-color: var(--teal);
-  }
-  .density {
-    margin: auto 0;
-    padding: 0 8px;
-    gap: 4px;
   }
   .agenda {
     min-height: 0;
@@ -560,9 +513,6 @@ async function toggleDensity() {
   }
   .agenda-day:last-child {
     padding-bottom: 16px;
-  }
-  .compact {
-    --marker: 23px;
   }
 }
 @media (max-width: 360px) {
