@@ -49,26 +49,55 @@ test('day overview retains every stop and includes transfer bends in the visible
   assert.ok(overview.lines.every((l) => !l.emphasis))
   assert.ok(fitPath(points, [curved]).some((p) => p.lat === 41 && p.lng === 119))
 })
-test('selecting a stop highlights its next link, the last stop uses the incoming link', () => {
-  const ps = ['one', 'two', 'three'].map((id) => ({ id }))
+test('a stop lights both connections, an explicit leg lights only its two ends', () => {
+  const ps = ['one', 'two', 'three', 'four'].map((id, lng) => ({ id, lat: 30, lng }))
   const edges = [
-    { from: 'one', to: 'two' },
-    { from: 'two', to: 'three' },
+    {
+      from: 'one',
+      to: 'two',
+      path: [
+        [30, 0],
+        [31, 0.5],
+        [30, 1],
+      ],
+    },
+    {
+      from: 'two',
+      to: 'three',
+      path: [
+        [30, 1],
+        [30, 2],
+      ],
+    },
+    {
+      from: 'three',
+      to: 'four',
+      path: [
+        [30, 2],
+        [30, 3],
+      ],
+    },
   ]
-  for (const selected of ['two', 'three']) {
-    const view = highlight(ps, edges, selected)
-    assert.deepEqual(
-      view.points.map((p) => p.emphasis),
-      ['muted', 'focus', 'focus'],
-    )
-    assert.equal(paint(view.lines[0], selected).color, '#899596')
-    assert.ok(paint(view.lines[1], selected).width > paint(view.lines[0], selected).width)
-  }
-  assert.equal(highlight(ps, edges, 'unknown').lines, edges)
+  const lit = (view) => view.points.filter((p) => p.emphasis === 'focus').map((p) => p.id)
+  const middle = highlight(ps, edges, 'two')
+  assert.deepEqual(lit(middle), ['one', 'two', 'three'])
   assert.deepEqual(
-    highlight(ps, [], 'two').points.map((p) => p.emphasis),
-    ['muted', 'focus', 'muted'],
+    middle.lines.map((l) => l.emphasis),
+    ['muted', 'focus', 'focus'],
   )
+  assert.equal(paint(middle.lines[0], 'two').color, '#899596')
+  assert.ok(paint(middle.lines[1], 'two').width > paint(middle.lines[0], 'two').width)
+  assert.ok(cameraPath(middle.points, middle.lines).some((p) => p.lat === 31))
+  assert.ok(cameraPath(middle.points, middle.lines).every((p) => p.lng <= 2))
+  assert.deepEqual(lit(highlight(ps, edges, 'one')), ['one', 'two'])
+  assert.deepEqual(lit(highlight(ps, edges, 'four')), ['three', 'four'])
+  const single = highlight(ps, edges, 'two', edges[1])
+  assert.deepEqual(lit(single), ['two', 'three'])
+  assert.equal(single.lines.filter((l) => l.emphasis === 'focus').length, 1)
+  assert.equal(highlight(ps, edges, 'unknown').lines, edges)
+  const alone = highlight(ps, [], 'two')
+  assert.deepEqual(lit(alone), ['two'])
+  assert.equal(cameraPath(alone.points, alone.lines).length, 1)
 })
 test('ticket and its connection can be selected separately without hiding other lines', () => {
   const whole = highlight(points, routes, 'rail')

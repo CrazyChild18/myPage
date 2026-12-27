@@ -7,6 +7,8 @@ import {
   parentOptions,
   insideSlot,
   dayItems,
+  itemsForDay,
+  agendaTime,
   dayLegs,
   describeLeg,
   dragged,
@@ -29,6 +31,26 @@ const a = {
   stops: [place],
 }
 const b = { ...a, id: 'B', time: '11:00', end_time: '12:00', stops: [{ lat: 38.92, lng: 121.7 }] }
+test('agenda and planner share the same days including stays, empty days and undated ideas', () => {
+  const hotel = { ...a, type: 'lodging', id: 'H', time: '21:00', end_date: '2027-02-05' }
+  const later = { ...b, status: 'unscheduled', id: 'U' }
+  const list = [hotel, b, later, a]
+  assert.deepEqual(itemsForDay(list, day), [a, b, hotel])
+  assert.deepEqual(itemsForDay(list, '2027-02-04'), [hotel])
+  assert.deepEqual(itemsForDay(list, '2027-02-06'), [])
+  assert.deepEqual(itemsForDay(list, 'later'), [later])
+  assert.equal(itemsForDay(list, ''), list)
+  assert.deepEqual(agendaTime(hotel, day), { start: '21:00', end: '入住' })
+  assert.deepEqual(agendaTime(hotel, '2027-02-04'), { start: '续住', end: '' })
+  assert.deepEqual(agendaTime(hotel, '2027-02-05'), { start: '10:30', end: '退房' })
+  assert.equal(agendaTime(later, 'later').start, '待排')
+})
+test('overnight ticket uses each endpoint local time, no midnight placeholder', () => {
+  const leg = { ...b, type: 'transport', time: '23:10', end_date: '2027-02-04', end_time: '06:20' }
+  assert.deepEqual(agendaTime(leg, day), { start: '23:10', end: '跨天' })
+  assert.deepEqual(agendaTime(leg, leg.end_date), { start: '06:20', end: '抵达' })
+  assert.deepEqual(agendaTime(b, day), { start: '11:00', end: '12:00' })
+})
 test('daily time order is independent of list order and scales in minutes', () => {
   const list = [b, a]
   const ordered = dayItems(list, day)

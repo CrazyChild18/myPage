@@ -152,12 +152,15 @@ onUnmounted(() => {
     <button
       v-for="s in sections"
       :key="s.id"
+      role="button"
+      :tabindex="!trip || busy || saving ? -1 : 0"
       :class="{ chosen: section === s.id }"
       :aria-current="section === s.id ? 'page' : 'false'"
       :disabled="!trip || busy || saving"
       @tap="select(s.id)"
+      @keydown.enter.space.prevent="select(s.id)"
     >
-      <VoyageIcon :name="s.icon" :size="18" />
+      <view class="nav-icon"><VoyageIcon :name="s.icon" :size="18" /></view>
       <text>{{ s.label }}</text>
     </button>
   </view>
@@ -167,7 +170,7 @@ onUnmounted(() => {
 </template>
 <style scoped lang="scss">
 .trip-title {
-  max-width: calc(48vw - 481px);
+  max-width: calc(52.5vw - 523px);
   margin-right: auto;
 }
 .members {
@@ -200,6 +203,9 @@ onUnmounted(() => {
   background: white;
   color: var(--teal);
   box-shadow: 0 1px 4px #20493418;
+}
+.nav-icon {
+  display: flex;
 }
 .trip-options {
   position: relative;
@@ -236,7 +242,12 @@ onUnmounted(() => {
 }
 @media (min-width: 1150px) and (max-width: 1299px) {
   .trip-title {
-    max-width: 230px;
+    max-width: calc(48vw - 375px);
+  }
+}
+@media (min-width: 1300px) {
+  .trip-nav {
+    left: 52.5%;
   }
 }
 @media (max-width: 1200px) {
@@ -247,7 +258,7 @@ onUnmounted(() => {
 }
 @media (min-width: 921px) and (max-width: 1149px) {
   .trip-title {
-    max-width: calc(48vw - 316px);
+    max-width: calc(48vw - 344px);
   }
   .trip-nav button {
     padding: 0 8px;
@@ -260,6 +271,17 @@ onUnmounted(() => {
   }
   .tools {
     gap: 5px;
+  }
+}
+@media (min-width: 921px) and (max-width: 1079px) {
+  .trip-nav button {
+    padding: 0 9px;
+  }
+  .trip-nav .nav-icon {
+    display: none;
+  }
+  .trip-title {
+    max-width: calc(48vw - 286px);
   }
 }
 @media (max-width: 920px) {
@@ -279,6 +301,7 @@ onUnmounted(() => {
   }
   .trip-nav button {
     flex: 1;
+    min-width: 0;
     flex-direction: column;
     padding: 0;
     gap: 4px;

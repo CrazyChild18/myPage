@@ -6,7 +6,7 @@ import { cache } from './cache'
 import { tripsApi, type Item, type TripDetail } from '@/api/trips'
 import { clone, confirm, toast, message, home, itemType } from '@/utils/ui'
 import { compareItems, minutes, rebaseDraft } from './draft'
-import { clock, dayItems } from './calendar'
+import { clock, itemsForDay } from './calendar'
 import { ApiError } from '@/api/request'
 const uid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)
 export function editable(t: TripDetail) {
@@ -76,17 +76,7 @@ export function useItinerary(freeze: () => boolean = () => false) {
       dayjs(trip.value!.start_date).add(i, 'day').format('YYYY-MM-DD'),
     ),
   )
-  const visible = computed(() =>
-    dayItems(
-      items.value.filter((x) =>
-        date.value === 'later'
-          ? x.status === 'unscheduled'
-          : !date.value ||
-            (x.status !== 'unscheduled' && x.date <= date.value && (x.end_date || x.date) >= date.value),
-      ),
-      date.value,
-    ),
-  )
+  const visible = computed(() => itemsForDay(items.value, date.value))
   const current = computed(() => items.value.find((i) => i.id === active.value))
   const pending = computed(() => (editing.value ? changes(snapshot.value, draft.value) : []))
   const dirty = computed(() => pending.value.length > 0)

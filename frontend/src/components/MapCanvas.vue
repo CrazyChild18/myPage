@@ -416,16 +416,6 @@ watch(
         N
       </view>
     </view>
-    <button
-      v-if="day && day !== 'later' && items.length"
-      class="overview-control"
-      :class="{ showing: !active }"
-      :aria-label="active ? '取消选择，查看当天全程' : '当天全程'"
-      @tap.stop="emit('clear')"
-    >
-      <VoyageIcon :name="active ? 'x' : 'map'" :size="16" />
-      当天全程
-    </button>
     <view v-if="!phone && showScope && ticket" class="journey" :style="{ color: journeyColor }">
       <button
         class="segment"
@@ -521,7 +511,7 @@ watch(
 .journey {
   z-index: 5;
   position: absolute;
-  top: 66px;
+  top: 14px;
   left: calc(var(--west, 0px) + 14px);
   display: flex;
   align-items: center;
@@ -532,32 +522,6 @@ watch(
   border-radius: 22px;
   backdrop-filter: blur(14px);
   box-shadow: 0 3px 16px #143c311c;
-}
-.overview-control {
-  position: absolute;
-  z-index: 5;
-  left: calc(var(--west, 0px) + 14px);
-  top: 12px;
-  height: 42px;
-  padding: 0 14px;
-  gap: 6px;
-  border-radius: 22px;
-  color: #115b4c;
-  background: white;
-  box-shadow: 0 2px 12px #173e3421;
-  font-size: 14px;
-  font-weight: 600;
-}
-.overview-control.showing {
-  background: #155e50;
-  color: white;
-}
-@media (max-width: 920px) {
-  .overview-control {
-    left: 12px;
-    top: 9px;
-    height: 44px;
-  }
 }
 .journey button {
   height: 39px;
@@ -611,10 +575,8 @@ watch(
   transform: translate(-50%, -50%);
 }
 @media (min-width: 921px) {
-  .map-canvas .map-tag.withScope,
-  .overview-control ~ .map-tag {
-    top: auto;
-    bottom: 9px;
+  .map-canvas .map-tag.withScope {
+    top: 70px;
     padding: 4px 8px;
     font-size: 10px;
   }
@@ -788,8 +750,7 @@ watch(
     border-radius: 0;
   }
   .map-tag {
-    top: auto;
-    bottom: 10px;
+    top: 10px;
     left: 12px;
     padding: 3px 7px;
     border-radius: 7px;

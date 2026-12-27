@@ -62,21 +62,24 @@ export const pointColor = (p: Point, active: string) =>
 
 export type LegKey = { from: string; to: string }
 
-// An item owns its trip to the next stop. At the last stop show the arrival.
-// A ticket owns its own journey unless an adjoining connection was clicked.
+// A stop connects both ways. A selected ticket or explicit leg is a single journey.
 export function highlight(points: Point[], lines: Route[], active: string, leg?: LegKey) {
   if (!active || !points.some((p) => p.id === active)) return { points, lines }
   const ticket = !leg && lines.some((r) => r.id === active)
-  const link = leg
-    ? lines.find((r) => r.from === leg.from && r.to === leg.to)
-    : lines.find((r) => r.from === active) || lines.find((r) => r.to === active)
-  const lit = (p: Point) => {
-    if (ticket || !link) return p.id === active
-    if (p.id === link.from) return !p.role || p.role === '到'
-    if (p.id === link.to) return !p.role || p.role === '出'
-    return false
+  const chosen = (r: Route) => {
+    if (leg) return r.from === leg.from && r.to === leg.to
+    if (ticket) return r.id === active
+    return r.from === active || r.to === active
   }
-  const chosen = (r: Route) => (ticket ? r.id === active : r === link)
+  const links = lines.filter(chosen)
+  const lit = (p: Point) => {
+    if (ticket || !links.length) return p.id === active
+    return links.some(
+      (link) =>
+        (p.id === link.from && (!p.role || p.role === '到')) ||
+        (p.id === link.to && (!p.role || p.role === '出')),
+    )
+  }
   const style = (on: boolean) => (on ? ('focus' as const) : ('muted' as const))
   return {
     points: points.map((p) => ({ ...p, emphasis: style(lit(p)) })),
@@ -268,24 +271,15 @@ export function fitPath(points: Point[], lines: Route[]) {
   return [...points, ...lines.flatMap((l) => l.path.map(([lat, lng]) => ({ lat, lng })))]
 }
 
-// Retain the whole drawing, but don't let a distant flight collapse a selected
-// local transfer into a single dot. Normal city trips keep the same framing.
+// Keep muted geometry in the drawing while fitting just the selected stops and routes.
 export function cameraPath(points: Point[], lines: Route[]) {
-  const all = fitPath(points, lines)
-  const selected = lines.filter((l) => l.emphasis === 'focus')
-  if (!selected.length) return all
-  const local = fitPath(
-    points.filter((p) => p.emphasis === 'focus'),
-    selected,
-  )
-  const span = (path: typeof all) => {
-    let largest = 0
-    for (const p of path) {
-      largest = Math.max(largest, Math.abs(p.lat - path[0].lat), Math.abs(wrap(p.lng - path[0].lng)))
-    }
-    return largest
-  }
-  return span(all) > Math.max(0.002, span(local)) * 3 ? local : all
+  const focused = points.filter((p) => p.emphasis === 'focus')
+  return focused.length
+    ? fitPath(
+        focused,
+        lines.filter((l) => l.emphasis === 'focus'),
+      )
+    : fitPath(points, lines)
 }
 
 // Coordinates for an offline route thumbnail and the native fallback. Unwrap

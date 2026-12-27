@@ -3,7 +3,16 @@ import { ref, computed, provide, nextTick, watch, getCurrentInstance } from 'vue
 import DayMenu from '@/components/DayMenu.vue'
 import MobileCalendar from '@/components/MobileCalendar.vue'
 import DayCalendar from '@/components/DayCalendar.vue'
-import { clock, minute, insideSlot, modeNames, modeIcons, modes, type Leg } from '@/stores/calendar'
+import {
+  clock,
+  minute,
+  insideSlot,
+  itemsForDay,
+  modeNames,
+  modeIcons,
+  modes,
+  type Leg,
+} from '@/stores/calendar'
 import { displayedStops, type LegKey } from '@/map/journey'
 import { useLegs } from '@/stores/legs'
 import { writerKey } from '@/stores/trip'
@@ -16,6 +25,7 @@ import { labels, itemIcon, itemType, typeIcon, money, toast, confirm } from '@/u
 import { onLoad, onResize } from '@dcloudio/uni-app'
 import { initialSection, workspacePath, type Section } from '@/stores/sections'
 import TripNavigation from '@/components/TripNavigation.vue'
+import TripOverview from '@/components/TripOverview.vue'
 import Expenses from '@/components/Expenses.vue'
 import Checklist from '@/components/Checklist.vue'
 import Attachments from '@/components/Attachments.vue'
@@ -32,10 +42,12 @@ const dayMenu = ref<{ left: number; top: number; bottom: number }>()
 const pageInstance = getCurrentInstance()?.proxy
 const owner = ref('')
 const planMounted = ref(false)
+const overviewMounted = ref(false)
 onLoad((opt) => {
   section.value = opt?.item ? 'plan' : initialSection(opt?.section)
   if (section.value === 'attachments') owner.value = String(opt?.owner || '')
   planMounted.value = section.value === 'plan'
+  overviewMounted.value = section.value === 'overview'
 })
 const {
   trip,
@@ -73,11 +85,20 @@ const calendarDay = computed(() => !!date.value && date.value !== 'later')
 const leftClosed = ref(false),
   rightClosed = ref(false)
 const slotTime = ref<number>()
-const { legs, lines, refreshLegs } = useLegs(
+const { legs, lines, refreshLegs, readLegs } = useLegs(
   trip,
   visible,
   computed(() => (section.value === 'plan' ? date.value : '')),
 )
+const agenda = computed(() => {
+  const saved = trip.value?.itinerary_items || []
+  const list = [...days.value]
+  if (saved.some((i) => i.status === 'unscheduled')) list.push('later')
+  return list.map((day) => {
+    const entries = itemsForDay(saved, day)
+    return { day, entries, legs: readLegs(entries, day) }
+  })
+})
 const onward = computed(() => legs.value.find((l) => l.from === active.value))
 const overviewStops = computed(() => {
   const links = new Map(legs.value.filter((l) => l.duration !== 0).map((l) => [l.from, l]))
@@ -316,6 +337,7 @@ function selected(i: number) {
 }
 function switchSection(next: Section, filter = '') {
   if (next === 'plan') planMounted.value = true
+  if (next === 'overview') overviewMounted.value = true
   owner.value = next === 'attachments' ? filter : ''
   section.value = next
   uni.pageScrollTo({ scrollTop: 0, duration: 0 })
@@ -324,6 +346,16 @@ function switchSection(next: Section, filter = '') {
     history.replaceState(history.state, '', workspacePath(location.hash, next, owner.value))
   }
   // #endif
+}
+function openInPlan(day: string, id?: string, to?: string) {
+  selectSection('plan')
+  if (section.value !== 'plan') return
+  leftClosed.value = rightClosed.value = false
+  selectedLink.value = undefined
+  selectDay(day)
+  if (id && to) pickLeg({ from: id, to })
+  else if (id) choose(id, true)
+  else nextTick(() => mapCanvas.value?.overview())
 }
 function selectSection(next: Section) {
   if (next === section.value || frozen.value || saving.value || busy.value || uploading.value) return
@@ -436,7 +468,15 @@ function dropItem(i: number) {
       <button v-if="conflict" :disabled="saving" class="mini outline" @tap="reconcile">对比更新</button>
       <button v-else-if="!editing" class="mini outline" @tap="reload()">重试</button>
     </view>
-    <view v-if="trip && section !== 'plan'" class="container resources">
+    <TripOverview
+      v-if="trip && overviewMounted"
+      :shown="section === 'overview'"
+      :agenda="agenda"
+      :count="trip.itinerary_items.length"
+      :width="width"
+      @open="openInPlan"
+    />
+    <view v-if="trip && section !== 'plan' && section !== 'overview'" class="container resources">
       <Expenses
         v-if="section === 'expenses'"
         :trip="trip"
@@ -520,6 +560,9 @@ function dropItem(i: number) {
               class="sheet-action"
               aria-label="收起详情"
               @tap="toggleSheet"
+              role="button"
+              tabindex="0"
+              @keydown.enter.space.prevent="toggleSheet"
             >
               <VoyageIcon name="x" :size="18" />
             </button>
@@ -764,10 +807,21 @@ function dropItem(i: number) {
                   <text class="subhead">
                     {{ current ? '安排详情' : calendarDay ? '当天全程' : '行程概览' }}
                   </text>
-                  <text class="small">
+                  <view class="row small">
                     {{ title
                     }}{{ calendarDay && current ? ' · ' + selectedIndex + '/' + visible.length : '' }}
-                  </text>
+                    <button
+                      v-if="current"
+                      class="icon-btn mini"
+                      aria-label="取消聚焦"
+                      role="button"
+                      tabindex="0"
+                      @tap="overview"
+                      @keydown.enter.space.prevent="overview"
+                    >
+                      <VoyageIcon name="x" :size="17" />
+                    </button>
+                  </view>
                 </view>
                 <view v-if="current" class="flex-col fact">
                   <view v-if="!phone || !current.photos?.length" class="row">

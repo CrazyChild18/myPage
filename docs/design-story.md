@@ -18,7 +18,7 @@
 
 横向时间轴参考 [FullCalendar 的堆叠布局](https://fullcalendar.io/docs/eventMaxStack)，在有限高度中允许滚动更多行。活动关系借鉴 [RFC 5545 的 RELTYPE](https://www.rfc-editor.org/rfc/rfc5545#section-3.2.15) 与 [Nextcloud Tasks 的 related-to 实现](https://github.com/nextcloud/tasks/blob/main/src/models/task.js#L454-L461)，由子项指向上级。参考 [OpenProject 的手动调度](https://www.openproject.org/docs/user-guide/work-packages/set-change-dates/)，修改游园时间保留餐厅预约钟点。旅行场景额外检查预约仍落在游园时段内。
 
-桌面单日规划先回答「这一站能停多久、赶不赶得上下一站」。左侧用色条标时长，把交通和剩余时间放在两站之间，留白用来插入新安排。时间轴固定详细刻度，窄条提供全天位置。中间保留地图，两侧玻璃面板可单独收起，选点后在右侧查看大图和下一站。行程规划、费用、清单、附件共用一条导航，电脑放在顶部，手机放在底部。电脑右下角和手机标题栏各保留一个旅行助手入口。
+桌面单日规划先回答「这一站能停多久、赶不赶得上下一站」。左侧用色条标时长，把交通和剩余时间放在两站之间，留白用来插入新安排。时间轴固定详细刻度，窄条提供全天位置。中间保留地图，两侧玻璃面板可单独收起，选点后在右侧查看大图和下一站。行程规划、旅行总览、费用、清单、附件共用一条导航，电脑放在顶部，手机放在底部。电脑右下角和手机标题栏各保留一个旅行助手入口。
 
 ![同一段午餐在网页端的时间轴、地图和详情](screens/planner.png)
 

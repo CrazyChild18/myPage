@@ -64,6 +64,30 @@ export function dayItems(items: Item[], day: string) {
   if (!day || day === 'later') return items
   return items.slice().sort((a, b) => interval(a, day).start - interval(b, day).start)
 }
+export function itemsForDay(items: Item[], day: string) {
+  if (!day) return items
+  if (day === 'later') return items.filter((i) => i.status === 'unscheduled')
+  return dayItems(
+    items.filter((i) => i.status !== 'unscheduled' && i.date <= day && (i.end_date || i.date) >= day),
+    day,
+  )
+}
+
+// Carry display dates through midnight without inventing stops at 00:00 or 24:00.
+export function agendaTime(item: Item, day: string) {
+  if (day === 'later') return { start: '待排', end: '' }
+  if (item.end_date > item.date) {
+    const hotel = item.type === 'lodging'
+    if (item.date === day) return { start: item.time || '待定', end: hotel ? '入住' : '跨天' }
+    if (item.end_date === day)
+      return {
+        start: item.end_time || '待定',
+        end: hotel ? '退房' : item.type === 'transport' ? '抵达' : '结束',
+      }
+    return { start: hotel ? '续住' : '跨天', end: '' }
+  }
+  return { start: item.time || '待定', end: item.time === item.end_time ? '' : item.end_time }
+}
 
 export function blocksFor(items: Item[], day: string, scale: number) {
   const rows = items.map((item, i) => {

@@ -249,8 +249,7 @@ onUnmounted(() => cleanup())
       <text v-if="count > visibleRows" class="sub">↕ {{ count }} 行</text>
       <VoyageIcon name="chevron-up" :size="16" />
     </button>
-    <view v-else-if="items.length" class="empty-day">当天全程 · {{ items.length }} 项安排</view>
-    <view v-else class="empty-day">
+    <view v-else-if="!items.length" class="empty-day">
       {{ canEdit ? '今天还没有安排，点时间格添加' : '今天还没有安排' }}
     </view>
   </view>
@@ -258,6 +257,7 @@ onUnmounted(() => cleanup())
 <style scoped lang="scss">
 .mobile-calendar {
   background: white;
+  padding-bottom: 8px;
 }
 .name,
 .transfer,

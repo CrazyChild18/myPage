@@ -1,5 +1,6 @@
 export const sections = [
   { id: 'plan', label: '行程规划', icon: 'route' },
+  { id: 'overview', label: '旅行总览', icon: 'calendar-days' },
   { id: 'expenses', label: '费用', icon: 'wallet' },
   { id: 'checklist', label: '清单', icon: 'list-checks' },
   { id: 'attachments', label: '附件', icon: 'paperclip' },
